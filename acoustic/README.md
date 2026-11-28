@@ -49,6 +49,9 @@ The acoustic package is structured into modular Python components:
 7. **`features.py`** *(Implemented in Commit 10)*  
    Responsible for extracting numerical acoustic features (such as RMS energy, spectral centroid, spectral bandwidth, zero-crossing rate, dominant frequency, and spectral rolloff) and bundling them into normalized `FeatureFrame` instances for downstream machine learning analysis. Provides `extract_acoustic_features()` and `create_feature_frame()`.
 
+8. **`pipeline.py`** *(Implemented in Week 2 Closure)*  
+   Responsible for end-to-end DSP pipeline orchestration. Integrates audio loading/validation, configurable digital filtering (low-pass, high-pass, band-pass), FFT frequency analysis, STFT spectrogram generation, and feature extraction into a unified workflow. Provides `AcousticPipeline`, `FilterConfig`, `SpectrogramConfig`, and `ProcessingResult`.
+
 ---
 
 ## 4. Synthetic Audio Generator (`generator.py`)
@@ -220,57 +223,41 @@ The `acoustic.features` module computes standard numerical descriptors and inter
 
 ---
 
-## 10. Acoustic Processing Pipeline
+## 10. Acoustic Processing Pipeline (`pipeline.py`)
 
-The acoustic signal flow operates according to the following conceptual pipeline:
+The `acoustic.pipeline` module unifies the entire acoustic DSP workflow:
 
-```
-+-------------------------------------------------------------+
-|                        Audio Source                         |
-|      (Synthetic Generator or Physical Microphone Input)      |
-+-------------------------------------------------------------+
-                              |
-                              v
-+-------------------------------------------------------------+
-|                      Audio Acquisition                      |
-|           (WAV File Ingestion or PyAudio Stream)            |
-+-------------------------------------------------------------+
-                              |
-                              v
-+-------------------------------------------------------------+
-|                      Audio Validation                       |
-|   (Format Verification, Sample Rate & Integrity Checking)   |
-+-------------------------------------------------------------+
-                              |
-                              v
-+-------------------------------------------------------------+
-|                      Signal Filtering                       |
-|    (Bandpass/Lowpass/Highpass Filtering & Noise Reduction)  |
-+-------------------------------------------------------------+
-                              |
-                              v
-+-------------------------------------------------------------+
-|                        FFT Analysis                         |
-|     (Frequency Spectrum, Peak Detection & Harmonics)        |
-+-------------------------------------------------------------+
-                              |
-                              v
-+-------------------------------------------------------------+
-|                   Spectrogram Generation                    |
-|        (Short-Time Fourier Transform - STFT Matrices)       |
-+-------------------------------------------------------------+
-                              |
-                              v
-+-------------------------------------------------------------+
-|                     Feature Extraction                      |
-|       (Spectral Centroid, Energy, Rolloff, Bandwidth)       |
-+-------------------------------------------------------------+
-                              |
-                              v
-+-------------------------------------------------------------+
-|               Future ML Integration (Member 04)             |
-|          (Autoencoder Baseline & Anomaly Detection)         |
-+-------------------------------------------------------------+
+- **`AcousticPipeline(sample_rate=44100, filter_config=None, spectrogram_config=None, ...)`**: High-level DSP pipeline runner.
+- **`FilterConfig(filter_type='bandpass', cutoff_freq=None, low_cutoff=None, high_cutoff=None, order=4, enabled=True)`**: Configures zero-phase digital filtering stages.
+- **`SpectrogramConfig(nperseg=1024, noverlap=None, window='hann')`**: Configures STFT spectrogram matrix calculations.
+- **`ProcessingResult`**: Dataclass packaging raw signal, filtered signal, FFT spectrum, detected peaks, harmonic overtones, spectrogram time-frequency matrix, scalar acoustic features, and `FeatureFrame`. Provides `.to_summary_dict()`.
+
+### 10.1 Pipeline Usage Example
+
+```python
+from acoustic import AcousticPipeline, FilterConfig, generate_fan_noise
+
+# 1. Initialize pipeline with optional bandpass filter (100 Hz - 1000 Hz)
+filter_cfg = FilterConfig(
+    filter_type="bandpass",
+    low_cutoff=100.0,
+    high_cutoff=1000.0,
+    order=4,
+    enabled=True
+)
+pipeline = AcousticPipeline(sample_rate=44100, filter_config=filter_cfg)
+
+# 2. Ingest synthetic or real audio
+audio = generate_fan_noise(base_frequency=120.0, duration=1.0, sample_rate=44100)
+
+# 3. Process signal through full pipeline
+result = pipeline.process(audio, source_id="fan_sensor_alpha", base_frequency=120.0)
+
+# 4. Access structured outputs
+print(f"Dominant frequency: {result.features['dominant_frequency']:.1f} Hz")
+print(f"Spectrogram shape: {result.spectrogram_matrix.shape}")
+print(f"Top spectral peak: {result.spectral_peaks[0]}")
+print(f"Feature frame contract: {result.feature_frame.modality}")
 ```
 
 ---
