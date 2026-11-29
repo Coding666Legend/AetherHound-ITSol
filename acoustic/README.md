@@ -28,29 +28,38 @@ As defined in the team responsibility matrix, Member 03 owns:
 
 The acoustic package is structured into modular Python components:
 
-1. **`generator.py`** *(Implemented in Commit 03)*  
+1. **`generator.py`** *(Implemented in Commit 03)*
    Responsible for synthetic audio generation, baseline fan acoustic profiles, and controlled synthetic acoustic anomalies (e.g., frequency-shift or amplitude-modulated covert patterns) to enable testing without physical hardware. Currently implements `generate_sine_wave()`.
 
-2. **`audio_io.py`** *(Implemented in Commit 06)*  
+2. **`audio_io.py`** *(Implemented in Commit 06)*
    Responsible for loading, validating, and saving standard uncompressed WAV audio files with strict sample rate and bit-depth validation. Provides `read_wav()` and `write_wav()`.
 
-3. **`recorder.py`** *(Planned)*  
+3. **`recorder.py`** *(Planned)*
    Responsible for real-time microphone recording and audio stream acquisition using PyAudio when physical microphone hardware is attached.
 
-4. **`filters.py`** *(Implemented in Commit 07)*  
+4. **`filters.py`** *(Implemented in Commit 07)*
    Responsible for digital signal filtering using SciPy, including zero-phase Butterworth bandpass, lowpass, highpass filtering, and noise suppression techniques. Provides `butter_lowpass_filter()`, `butter_highpass_filter()`, and `butter_bandpass_filter()`.
 
-5. **`fft_analysis.py`** *(Implemented in Commit 08)*  
+5. **`fft_analysis.py`** *(Implemented in Commit 08)*
    Responsible for frequency-domain analysis using FFT, calculating magnitude spectra, power spectral density (PSD), and detecting dominant spectral peaks. Provides `compute_fft()`, `detect_spectral_peaks()`, and `analyze_harmonics()`.
 
-6. **`spectrogram.py`** *(Implemented in Commit 09)*  
+6. **`spectrogram.py`** *(Implemented in Commit 09)*
    Responsible for time-frequency analysis and Short-Time Fourier Transform (STFT) spectrogram computation, supporting both numerical matrix output and visualization. Provides `compute_spectrogram()` and `export_spectrogram_plot()`.
 
-7. **`features.py`** *(Implemented in Commit 10)*  
+7. **`features.py`** *(Implemented in Commit 10)*
    Responsible for extracting numerical acoustic features (such as RMS energy, spectral centroid, spectral bandwidth, zero-crossing rate, dominant frequency, and spectral rolloff) and bundling them into normalized `FeatureFrame` instances for downstream machine learning analysis. Provides `extract_acoustic_features()` and `create_feature_frame()`.
 
-8. **`pipeline.py`** *(Implemented in Week 2 Closure)*  
+8. **`pipeline.py`** *(Implemented in Week 2 Closure)*
    Responsible for end-to-end DSP pipeline orchestration. Integrates audio loading/validation, configurable digital filtering (low-pass, high-pass, band-pass), FFT frequency analysis, STFT spectrogram generation, and feature extraction into a unified workflow. Provides `AcousticPipeline`, `FilterConfig`, `SpectrogramConfig`, and `ProcessingResult`.
+
+9. **`dataset.py`** *(Implemented in Week 3)*
+   Responsible for acoustic feature dataset preparation and deterministic z-score scaling. Extracts feature matrices from baseline cooling fan noise and WAV recordings, strictly separates normal training data from anomaly evaluation splits, and prevents data leakage. Provides `AcousticDataset`, `AcousticDatasetGenerator`, and `AcousticFeatureScaler`.
+
+10. **`ml_adapter.py`** *(Implemented in Week 3)*
+    Responsible for bridging Member 03's acoustic descriptors to Member 04's exact ML feature schema (`bandwidth`, `noise_level`, `peak_frequency`, `signal_power`, `spectral_entropy`). Implements `compute_spectral_entropy` and emits normalized `DetectionEvent` objects adhering to `docs/module_interfaces.md`. Provides `AcousticMLAdapter` and `DetectionEvent`.
+
+11. **`alert.py`** *(Implemented in Week 3)*
+    Responsible for acoustic anomaly alert state management (`NORMAL`, `ALERT`, `MUTED`), visual status formatting for Member 01's UI (`UIStatusPayload`), and rate-limited buzzer triggering with debounce/cooldown to prevent buzzer flooding on continuous anomaly streams. Provides `AcousticAlertHandler`, `AlertConfig`, `AlertState`, and `UIStatusPayload`.
 
 ---
 
@@ -262,7 +271,56 @@ print(f"Feature frame contract: {result.feature_frame.modality}")
 
 ---
 
-## 11. Technology Stack
+## 11. Week 3 ML Dataset Preparation & Feature Scaling (`dataset.py`)
+
+To support Member 04's Autoencoder baseline training, `acoustic.dataset` extracts and scales normalized acoustic feature matrices:
+
+```python
+from acoustic import AcousticDatasetGenerator, AcousticFeatureScaler
+
+# 1. Generate controlled baseline normal training split and anomaly test split
+generator = AcousticDatasetGenerator(sample_rate=44100)
+dataset = generator.generate_synthetic_dataset(n_normal=100, n_anomalies=20)
+
+X_normal_train = dataset.get_normal_subset()
+X_anomaly_test = dataset.get_anomaly_subset()
+
+# 2. Fit scaler strictly on normal baseline data (zero data leakage)
+scaler = AcousticFeatureScaler()
+X_train_scaled = scaler.fit_transform(X_normal_train)
+
+# 3. Transform test evaluation data with normal fitted parameters
+X_test_scaled = scaler.transform(X_anomaly_test)
+```
+
+---
+
+## 12. Week 3 Acoustic-to-ML Adapter (`ml_adapter.py`)
+
+Translates Member 03's acoustic descriptors to Member 04's exact feature contract:
+
+- **Mapped Features:**
+  - `signal_power` = $\text{RMS}^2$
+  - `peak_frequency` = dominant frequency (Hz)
+  - `bandwidth` = spectral bandwidth (Hz)
+  - `noise_level` = zero crossing rate
+  - `spectral_entropy` = normalized Shannon spectral entropy in $[0.0, 1.0]$ via `compute_spectral_entropy()`
+- **Output:** Standardized `DetectionEvent` (`timestamp`, `modality="acoustic"`, `source_id`, `anomaly_score`, `is_anomaly`, `frequency`).
+
+---
+
+## 13. Week 3 Anomaly Alerting & Buzzer Rate Limiting (`alert.py`)
+
+Handles anomaly states and coordinates with Member 01's terminal UI:
+
+- **State Machine:** `NORMAL`, `ALERT`, `MUTED`
+- **UI Contract:** `UIStatusPayload` exposing `is_red_alert`, `current_score`, `threshold`, and `buzzer_active` for Member 01's Curses/Rich interface.
+- **Buzzer Protection:** Configurable cooldown timer (`buzzer_cooldown_s`, default 2.0 s) prevents buzzer flooding/continuous buzzing on streaming audio frames.
+- **Headless Fallback:** Uses console bell (`\a`), custom callbacks, or graceful silent degradation on headless Linux servers.
+
+---
+
+## 14. Technology Stack
 
 The module relies strictly on standard local scientific Python libraries:
 

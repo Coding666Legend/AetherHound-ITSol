@@ -34,6 +34,24 @@ from acoustic.generator import (
     generate_fan_noise,
     generate_sine_wave,
 )
+from acoustic.alert import (
+    AcousticAlertHandler,
+    AlertConfig,
+    AlertState,
+    UIStatusPayload,
+)
+from acoustic.dataset import (
+    ACOUSTIC_FEATURE_NAMES,
+    AcousticDataset,
+    AcousticDatasetGenerator,
+    AcousticFeatureScaler,
+)
+from acoustic.ml_adapter import (
+    ML_EXPECTED_FEATURES,
+    AcousticMLAdapter,
+    DetectionEvent,
+    compute_spectral_entropy,
+)
 from acoustic.pipeline import (
     AcousticPipeline,
     FilterConfig,
@@ -46,11 +64,22 @@ __version__ = "1.0.0"
 __author__ = "Member 03 – DSP & Acoustic Engineer"
 
 __all__ = [
+    "ACOUSTIC_FEATURE_NAMES",
+    "AcousticAlertHandler",
+    "AcousticDataset",
+    "AcousticDatasetGenerator",
+    "AcousticFeatureScaler",
+    "AcousticMLAdapter",
     "AcousticPipeline",
+    "AlertConfig",
+    "AlertState",
+    "DetectionEvent",
     "FeatureFrame",
     "FilterConfig",
+    "ML_EXPECTED_FEATURES",
     "ProcessingResult",
     "SpectrogramConfig",
+    "UIStatusPayload",
     "analyze_harmonics",
     "butter_bandpass_filter",
     "butter_highpass_filter",

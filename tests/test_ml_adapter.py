@@ -1,0 +1,134 @@
+"""Unit and integration tests for AcousticMLAdapter and DetectionEvent."""
+
+from datetime import datetime, timezone
+import unittest
+import numpy as np
+
+from acoustic.features import FeatureFrame
+from acoustic.generator import generate_sine_wave
+from acoustic.ml_adapter import (
+    ML_EXPECTED_FEATURES,
+    AcousticMLAdapter,
+    DetectionEvent,
+    compute_spectral_entropy,
+)
+
+
+class TestAcousticMLAdapter(unittest.TestCase):
+    """Test suite for AcousticMLAdapter and DetectionEvent."""
+
+    def test_spectral_entropy_pure_tone_vs_noise(self):
+        """Verify spectral entropy is near 0 for single tone and high for white noise."""
+        # Pure tone: energy at 1 bin
+        mags_tone = np.zeros(256, dtype=np.float64)
+        mags_tone[10] = 5.0
+        entropy_tone = compute_spectral_entropy(mags_tone)
+        self.assertAlmostEqual(entropy_tone, 0.0, delta=1e-3)
+
+        # Flat noise: equal energy across all bins
+        mags_flat = np.ones(256, dtype=np.float64)
+        entropy_flat = compute_spectral_entropy(mags_flat)
+        self.assertAlmostEqual(entropy_flat, 1.0, delta=1e-3)
+
+    def test_detection_event_contract(self):
+        """Verify DetectionEvent dataclass validation and serialization."""
+        now = datetime.now(timezone.utc)
+        evt = DetectionEvent(
+            timestamp=now,
+            modality="acoustic",
+            source_id="fan_sensor_01",
+            anomaly_score=0.45,
+            is_anomaly=True,
+            frequency=125.0,
+        )
+
+        d = evt.to_dict()
+        self.assertEqual(d["modality"], "acoustic")
+        self.assertEqual(d["source_id"], "fan_sensor_01")
+        self.assertEqual(d["anomaly_score"], 0.45)
+        self.assertTrue(d["is_anomaly"])
+        self.assertEqual(d["frequency"], 125.0)
+
+        # Invalid modality
+        with self.assertRaises(ValueError):
+            DetectionEvent(timestamp=now, modality="optical")
+
+        # Non-finite score
+        with self.assertRaises(ValueError):
+            DetectionEvent(timestamp=now, anomaly_score=float("nan"))
+
+    def test_adapt_features_schema_compliance(self):
+        """Verify adapt_features strictly matches Member 04's expected keys."""
+        adapter = AcousticMLAdapter()
+        m3_features = {
+            "dominant_frequency": 440.0,
+            "rms_energy": 0.5,
+            "spectral_bandwidth": 30.0,
+            "spectral_centroid": 450.0,
+            "spectral_rolloff": 500.0,
+            "zero_crossing_rate": 0.02,
+        }
+
+        m4_dict = adapter.adapt_features(m3_features)
+        # Must match sorted ML_EXPECTED_FEATURES exactly
+        self.assertEqual(sorted(m4_dict.keys()), sorted(ML_EXPECTED_FEATURES))
+        self.assertEqual(m4_dict["peak_frequency"], 440.0)
+        self.assertAlmostEqual(m4_dict["signal_power"], 0.25, places=5)
+        self.assertEqual(m4_dict["bandwidth"], 30.0)
+        self.assertEqual(m4_dict["noise_level"], 0.02)
+        self.assertTrue(0.0 <= m4_dict["spectral_entropy"] <= 1.0)
+
+    def test_evaluate_features_standalone_and_callback(self):
+        """Verify evaluation both with custom ML detector function and standalone rule."""
+        # 1. Custom mock detector callback mimicking Member 04
+        def mock_ml_detector(sample_dict):
+            # Flags anomaly if signal_power > 0.6
+            is_anom = sample_dict["signal_power"] > 0.6
+            return {
+                "anomaly_score": 0.85 if is_anom else 0.05,
+                "threshold": 0.20,
+                "is_anomaly": is_anom,
+            }
+
+        adapter = AcousticMLAdapter(detector_fn=mock_ml_detector)
+
+        # Normal sample
+        evt_normal = adapter.evaluate_features(
+            {"dominant_frequency": 200.0, "rms_energy": 0.4, "spectral_bandwidth": 10.0, "zero_crossing_rate": 0.01},
+            source_id="normal_test",
+        )
+        self.assertFalse(evt_normal.is_anomaly)
+        self.assertEqual(evt_normal.anomaly_score, 0.05)
+
+        # Anomaly sample (high rms -> high power)
+        evt_anom = adapter.evaluate_features(
+            {"dominant_frequency": 200.0, "rms_energy": 0.9, "spectral_bandwidth": 10.0, "zero_crossing_rate": 0.01},
+            source_id="anom_test",
+        )
+        self.assertTrue(evt_anom.is_anomaly)
+        self.assertEqual(evt_anom.anomaly_score, 0.85)
+
+    def test_evaluate_feature_frame(self):
+        """Verify evaluate_feature_frame handles FeatureFrame instances."""
+        adapter = AcousticMLAdapter(anomaly_threshold=0.1)
+        frame = FeatureFrame(
+            modality="acoustic",
+            source_id="frame_test",
+            features=np.array([440.0, 0.8, 50.0, 450.0, 500.0, 0.05], dtype=np.float64),
+            feature_names=[
+                "dominant_frequency",
+                "rms_energy",
+                "spectral_bandwidth",
+                "spectral_centroid",
+                "spectral_rolloff",
+                "zero_crossing_rate",
+            ],
+        )
+        evt = adapter.evaluate_feature_frame(frame)
+        self.assertIsInstance(evt, DetectionEvent)
+        self.assertEqual(evt.source_id, "frame_test")
+        self.assertEqual(evt.frequency, 440.0)
+
+
+if __name__ == "__main__":
+    unittest.main()
