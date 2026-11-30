@@ -49,8 +49,8 @@ The acoustic package is structured into modular Python components:
 7. **`features.py`** *(Implemented in Commit 10)*
    Responsible for extracting numerical acoustic features (such as RMS energy, spectral centroid, spectral bandwidth, zero-crossing rate, dominant frequency, and spectral rolloff) and bundling them into normalized `FeatureFrame` instances for downstream machine learning analysis. Provides `extract_acoustic_features()` and `create_feature_frame()`.
 
-8. **`pipeline.py`** *(Implemented in Week 2 Closure)*
-   Responsible for end-to-end DSP pipeline orchestration. Integrates audio loading/validation, configurable digital filtering (low-pass, high-pass, band-pass), FFT frequency analysis, STFT spectrogram generation, and feature extraction into a unified workflow. Provides `AcousticPipeline`, `FilterConfig`, `SpectrogramConfig`, and `ProcessingResult`.
+8. **`pipeline.py`** *(Implemented in Week 2 Closure; `stream_frames` added in Week 4)*
+   Responsible for end-to-end DSP pipeline orchestration. Integrates audio loading/validation, configurable digital filtering (low-pass, high-pass, band-pass), FFT frequency analysis, STFT spectrogram generation, and feature extraction into a unified workflow. Provides `AcousticPipeline`, `FilterConfig`, `SpectrogramConfig`, and `ProcessingResult`. Week 4 adds `stream_frames()`: a sliding-window generator that segments long audio buffers into overlapping frames and yields a `ProcessingResult` per frame.
 
 9. **`dataset.py`** *(Implemented in Week 3)*
    Responsible for acoustic feature dataset preparation and deterministic z-score scaling. Extracts feature matrices from baseline cooling fan noise and WAV recordings, strictly separates normal training data from anomaly evaluation splits, and prevents data leakage. Provides `AcousticDataset`, `AcousticDatasetGenerator`, and `AcousticFeatureScaler`.
@@ -240,6 +240,7 @@ The `acoustic.pipeline` module unifies the entire acoustic DSP workflow:
 - **`FilterConfig(filter_type='bandpass', cutoff_freq=None, low_cutoff=None, high_cutoff=None, order=4, enabled=True)`**: Configures zero-phase digital filtering stages.
 - **`SpectrogramConfig(nperseg=1024, noverlap=None, window='hann')`**: Configures STFT spectrogram matrix calculations.
 - **`ProcessingResult`**: Dataclass packaging raw signal, filtered signal, FFT spectrum, detected peaks, harmonic overtones, spectrogram time-frequency matrix, scalar acoustic features, and `FeatureFrame`. Provides `.to_summary_dict()`.
+- **`stream_frames(audio, frame_size, hop_size, source_id, base_frequency, sample_rate)`** *(Implemented in Week 4)*: Sliding-window frame iterator. Segments a long audio buffer into overlapping or non-overlapping frames of `frame_size` samples, advancing by `hop_size` samples each step, and yields a fully processed `ProcessingResult` per frame. Partial trailing frames are silently skipped. See §10.2 below.
 
 ### 10.1 Pipeline Usage Example
 
@@ -267,6 +268,56 @@ print(f"Dominant frequency: {result.features['dominant_frequency']:.1f} Hz")
 print(f"Spectrogram shape: {result.spectrogram_matrix.shape}")
 print(f"Top spectral peak: {result.spectral_peaks[0]}")
 print(f"Feature frame contract: {result.feature_frame.modality}")
+```
+
+### 10.2 Sliding-Window Frame Streaming (`stream_frames()`) *(Week 4)*
+
+`stream_frames()` provides a **frame-buffered streaming analysis primitive** for processing long audio recordings (or simulated continuous capture sessions) without loading the entire signal into a single pipeline call. It is the foundational building block for:
+
+- Rolling acoustic surveillance over multi-second recordings.
+- Batch feature extraction across time (feeding `AcousticDataset`).
+- Future integration with `recorder.py` once real-time microphone capture is added.
+
+#### Parameters
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `audio` | `np.ndarray` | *Required* | 1D or 2D float audio buffer. 2D inputs are downmixed to mono. |
+| `frame_size` | `int` | *Required* | Samples per frame. Must be ≥ `spectrogram_config.nperseg` (default 1024). |
+| `hop_size` | `int` | *Required* | Samples to advance between frames. Range: `[1, frame_size]`. |
+| `source_id` | `str` | `"acoustic_stream"` | Base source label. Each frame is tagged `"<source_id>_frame<N>"`. |
+| `base_frequency` | `Optional[float]` | `None` | Fundamental Hz for harmonic analysis per frame. |
+| `sample_rate` | `Optional[int]` | `None` | Override sampling rate (defaults to `self.sample_rate`). |
+
+#### Overlap Configurations
+
+| Mode | Setting | Description |
+|---|---|---|
+| Non-overlapping | `hop_size == frame_size` | Frames are contiguous, no sample reuse. |
+| 50 % overlap | `hop_size = frame_size // 2` | Standard STFT-style overlap for time continuity. |
+| Maximum density | `hop_size = 1` | Every possible aligned window; maximum time resolution. |
+
+#### Usage Example
+
+```python
+from acoustic import AcousticPipeline, FilterConfig, generate_fan_noise
+
+pipeline = AcousticPipeline(sample_rate=44100)
+
+# Simulate a 10-second fan noise recording
+audio = generate_fan_noise(base_frequency=120.0, duration=10.0, sample_rate=44100, seed=42)
+
+# Analyze with 4096-sample frames at 50 % overlap
+for result in pipeline.stream_frames(
+    audio,
+    frame_size=4096,
+    hop_size=2048,
+    source_id="fan_sensor_alpha",
+    base_frequency=120.0,
+):
+    dom_freq = result.features["dominant_frequency"]
+    rms = result.features["rms_energy"]
+    print(f"{result.source_id}: dom_freq={dom_freq:.1f} Hz, rms={rms:.4f}")
 ```
 
 ---

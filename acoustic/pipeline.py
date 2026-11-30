@@ -506,3 +506,140 @@ class AcousticPipeline:
             source_id=sid,
             base_frequency=base_frequency,
         )
+
+    def stream_frames(
+        self,
+        audio: np.ndarray,
+        frame_size: int,
+        hop_size: int,
+        source_id: str = "acoustic_stream",
+        base_frequency: Optional[float] = None,
+        sample_rate: Optional[int] = None,
+    ):
+        """Yield per-frame ProcessingResults by sliding a window over a long audio buffer.
+
+        Segments ``audio`` into overlapping frames of ``frame_size`` samples,
+        advancing by ``hop_size`` samples each step, and runs the full DSP
+        pipeline (filtering, FFT, spectrogram, feature extraction) on every
+        frame independently.  This provides a lightweight streaming analysis
+        primitive for continuous or batch processing of recordings without
+        loading the entire signal into a single pipeline call.
+
+        The generator silently skips any trailing partial frame that is shorter
+        than ``frame_size`` (and shorter than the spectrogram ``nperseg``),
+        ensuring every yielded ``ProcessingResult`` is fully valid.
+
+        Parameters
+        ----------
+        audio : np.ndarray
+            1D or 2D floating-point audio buffer to segment.  Multi-channel
+            arrays are averaged to mono before slicing.
+        frame_size : int
+            Number of samples per analysis frame.  Must be a positive integer
+            and at least as large as ``spectrogram_config.nperseg``
+            (default 1024) so that spectrogram computation is well-defined.
+        hop_size : int
+            Number of samples to advance between consecutive frame starts.
+            Must be a positive integer no greater than ``frame_size``.
+            Use ``hop_size == frame_size`` for non-overlapping frames;
+            use ``hop_size < frame_size`` for overlapping (e.g., 50 % overlap
+            with ``hop_size = frame_size // 2``).
+        source_id : str, optional
+            Base source identifier for yielded ``ProcessingResult`` objects.
+            Each frame is tagged as ``"<source_id>_frame<N>"`` where *N* is the
+            zero-based frame index.
+        base_frequency : Optional[float], optional
+            Fundamental frequency in Hz for harmonic overtone analysis.  If
+            ``None``, harmonic analysis is skipped for every frame.
+        sample_rate : Optional[int], optional
+            Sampling rate in Hz.  If ``None``, ``self.sample_rate`` is used.
+
+        Yields
+        ------
+        ProcessingResult
+            One fully processed result per frame, in order from the first to
+            the last complete frame within ``audio``.
+
+        Raises
+        ------
+        TypeError
+            If ``audio`` is not a NumPy ndarray, or ``frame_size`` / ``hop_size``
+            are not integers.
+        ValueError
+            If ``audio`` is empty or contains non-finite values; if
+            ``frame_size`` is smaller than ``spectrogram_config.nperseg``; if
+            ``hop_size`` is not in the range ``[1, frame_size]``; or if
+            ``source_id`` is an empty string.
+
+        Examples
+        --------
+        >>> from acoustic import AcousticPipeline, generate_fan_noise
+        >>> pipeline = AcousticPipeline(sample_rate=44100)
+        >>> audio = generate_fan_noise(base_frequency=120.0, duration=5.0, sample_rate=44100)
+        >>> for result in pipeline.stream_frames(audio, frame_size=4096, hop_size=2048):
+        ...     print(result.source_id, result.features["dominant_frequency"])
+        """
+        # ------------------------------------------------------------------ #
+        # Parameter validation                                                #
+        # ------------------------------------------------------------------ #
+        if isinstance(frame_size, bool) or not isinstance(frame_size, (int, np.integer)):
+            raise TypeError(
+                f"frame_size must be a positive integer, got {type(frame_size).__name__}."
+            )
+        frame_size = int(frame_size)
+        if frame_size < 1:
+            raise ValueError(f"frame_size must be at least 1, got {frame_size}.")
+
+        if isinstance(hop_size, bool) or not isinstance(hop_size, (int, np.integer)):
+            raise TypeError(
+                f"hop_size must be a positive integer, got {type(hop_size).__name__}."
+            )
+        hop_size = int(hop_size)
+        if hop_size < 1 or hop_size > frame_size:
+            raise ValueError(
+                f"hop_size must be in range [1, frame_size={frame_size}], got {hop_size}."
+            )
+
+        if not isinstance(source_id, str) or len(source_id.strip()) == 0:
+            raise ValueError("source_id must be a non-empty string.")
+
+        # Determine effective sample rate
+        sr = self.sample_rate if sample_rate is None else int(sample_rate)
+        if sr <= 0:
+            raise ValueError(f"sample_rate must be positive, got {sr} Hz.")
+
+        # Minimum frame size must accommodate the STFT window
+        min_frame = self.spectrogram_config.nperseg
+        if frame_size < min_frame:
+            raise ValueError(
+                f"frame_size ({frame_size}) must be >= spectrogram nperseg ({min_frame}) "
+                "so that STFT computation is well-defined."
+            )
+
+        # Sanitize the full audio buffer (validates dtype, finiteness, dimensionality)
+        clean_audio = self._sanitize_audio(audio)
+        total_samples = len(clean_audio)
+
+        if total_samples < frame_size:
+            # Not even one complete frame available — yield nothing
+            return
+
+        # ------------------------------------------------------------------ #
+        # Sliding-window frame iteration                                       #
+        # ------------------------------------------------------------------ #
+        frame_index: int = 0
+        offset: int = 0
+
+        while offset + frame_size <= total_samples:
+            frame_audio = clean_audio[offset : offset + frame_size]
+            frame_source_id = f"{source_id.strip()}_frame{frame_index}"
+
+            yield self.process(
+                audio=frame_audio,
+                sample_rate=sr,
+                source_id=frame_source_id,
+                base_frequency=base_frequency,
+            )
+
+            frame_index += 1
+            offset += hop_size
