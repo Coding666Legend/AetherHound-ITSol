@@ -34,6 +34,13 @@ from acoustic.generator import (
     generate_fan_noise,
     generate_sine_wave,
 )
+from acoustic.interface import (
+    AcousticSource,
+    BufferedAcousticSource,
+    Modality,
+    SignalFrame,
+    process_acoustic,
+)
 from acoustic.alert import (
     AcousticAlertHandler,
     AlertConfig,
@@ -71,13 +78,17 @@ __all__ = [
     "AcousticFeatureScaler",
     "AcousticMLAdapter",
     "AcousticPipeline",
+    "AcousticSource",
     "AlertConfig",
     "AlertState",
+    "BufferedAcousticSource",
     "DetectionEvent",
     "FeatureFrame",
     "FilterConfig",
     "ML_EXPECTED_FEATURES",
+    "Modality",
     "ProcessingResult",
+    "SignalFrame",
     "SpectrogramConfig",
     "UIStatusPayload",
     "analyze_harmonics",
@@ -99,6 +110,7 @@ __all__ = [
     "generate_acoustic_anomaly",
     "generate_fan_noise",
     "generate_sine_wave",
+    "process_acoustic",
     "read_wav",
     "write_wav",
 ]
