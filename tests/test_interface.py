@@ -12,6 +12,8 @@ Owner: Member 03 – DSP & Acoustic Engineer
 
 from datetime import datetime, timedelta, timezone
 import math
+from pathlib import Path
+import tempfile
 import unittest
 import numpy as np
 
@@ -31,6 +33,7 @@ from acoustic import (
     generate_fan_noise,
     generate_sine_wave,
     process_acoustic,
+    write_wav,
 )
 
 
@@ -78,6 +81,45 @@ class TestSignalFrame(unittest.TestCase):
         )
         self.assertIsNotNone(frame.timestamp.tzinfo)
         self.assertEqual(frame.timestamp.tzinfo, timezone.utc)
+
+    def test_non_utc_timezone_converted_to_utc(self) -> None:
+        """Non-UTC timezone-aware datetimes are converted to UTC preserving instant."""
+        ist = timezone(timedelta(hours=5, minutes=30))
+        local_dt = datetime(2026, 12, 3, 18, 30, 0, tzinfo=ist)
+        frame = SignalFrame(
+            modality="acoustic",
+            timestamp=local_dt,
+            source_id="sim_01",
+            sample_rate=44100.0,
+            samples=self.samples,
+        )
+        self.assertEqual(frame.timestamp.tzinfo, timezone.utc)
+        self.assertEqual(frame.timestamp, datetime(2026, 12, 3, 13, 0, 0, tzinfo=timezone.utc))
+
+    def test_signal_frame_metadata_properties(self) -> None:
+        """num_samples, num_channels, and duration_seconds reflect frame shape and rate."""
+        frame_1d = SignalFrame(
+            modality="acoustic",
+            timestamp=self.now,
+            source_id="mono",
+            sample_rate=self.sr,
+            samples=self.samples,
+        )
+        self.assertEqual(frame_1d.num_samples, len(self.samples))
+        self.assertEqual(frame_1d.num_channels, 1)
+        self.assertAlmostEqual(frame_1d.duration_seconds, 0.1, places=6)
+
+        stereo = np.stack([self.samples, self.samples * 0.5], axis=-1)
+        frame_2d = SignalFrame(
+            modality="acoustic",
+            timestamp=self.now,
+            source_id="stereo",
+            sample_rate=self.sr,
+            samples=stereo,
+        )
+        self.assertEqual(frame_2d.num_samples, len(self.samples))
+        self.assertEqual(frame_2d.num_channels, 2)
+        self.assertAlmostEqual(frame_2d.duration_seconds, 0.1, places=6)
 
     def test_valid_rf_complex_signal_frame(self) -> None:
         """RF SignalFrame accepts complex IQ arrays and serializes real/imag."""
@@ -279,6 +321,71 @@ class TestAcousticSource(unittest.TestCase):
                 frame_size=4096,
                 loop=True,
             )
+        with self.assertRaises(ValueError):
+            BufferedAcousticSource(samples=self.fan_audio, hop_size=0)
+        with self.assertRaises(TypeError):
+            BufferedAcousticSource(samples=self.fan_audio, hop_size=True)  # type: ignore[arg-type]
+
+    def test_iter_frames_full_and_bounded(self) -> None:
+        """AcousticSource.iter_frames() handles bounded, full, and invalid max_frames."""
+        src = BufferedAcousticSource(
+            samples=self.fan_audio,
+            sample_rate=self.sr,
+            frame_size=4096,
+            source_id="iter_src",
+        )
+        first_two = list(src.iter_frames(max_frames=2))
+        self.assertEqual(len(first_two), 2)
+        self.assertEqual(src.remaining_frames, 1)
+
+        rest = list(src.iter_frames())
+        self.assertEqual(len(rest), 1)
+        self.assertEqual(src.remaining_frames, 0)
+
+        with self.assertRaises(ValueError):
+            list(src.iter_frames(max_frames=0))
+        with self.assertRaises(TypeError):
+            list(src.iter_frames(max_frames=True))  # type: ignore[arg-type]
+
+    def test_buffered_source_overlapping_hop_size_and_timestamps(self) -> None:
+        """BufferedAcousticSource supports overlapping hops with exact timestamps."""
+        frame_size = 4096
+        hop_size = 2048
+        start_ts = datetime(2026, 12, 3, 10, 0, 0, tzinfo=timezone.utc)
+        src = BufferedAcousticSource(
+            samples=self.fan_audio,
+            sample_rate=self.sr,
+            frame_size=frame_size,
+            hop_size=hop_size,
+            source_id="overlap_buf",
+            start_timestamp=start_ts,
+        )
+        expected_total = (len(self.fan_audio) - frame_size) // hop_size + 1
+        self.assertEqual(src.total_frames, expected_total)
+
+        frames = list(src.iter_frames())
+        self.assertEqual(len(frames), expected_total)
+        for idx, frame in enumerate(frames):
+            expected_ts = start_ts + timedelta(seconds=(idx * hop_size) / self.sr)
+            self.assertEqual(frame.timestamp, expected_ts)
+
+    def test_buffered_source_from_wav_round_trip(self) -> None:
+        """BufferedAcousticSource.from_wav() loads WAV files cleanly for offline playback."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            wav_path = Path(tmpdir) / "fan_capture.wav"
+            write_wav(wav_path, self.fan_audio, sample_rate=self.sr)
+
+            src = BufferedAcousticSource.from_wav(
+                wav_path,
+                frame_size=4096,
+                hop_size=2048,
+            )
+            self.assertEqual(src.source_id, "fan_capture")
+            self.assertEqual(src.sample_rate, self.sr)
+            frames = list(src.iter_frames())
+            self.assertGreater(len(frames), 0)
+            self.assertEqual(frames[0].modality, "acoustic")
+            self.assertEqual(len(frames[0].samples), 4096)
 
 
 class TestProcessAcoustic(unittest.TestCase):
@@ -420,6 +527,93 @@ class TestProcessAcoustic(unittest.TestCase):
         self.assertEqual(event.timestamp, sig_frame.timestamp)
         self.assertTrue(math.isfinite(event.anomaly_score))
         self.assertIsInstance(ui_status, UIStatusPayload)
+
+    def test_process_acoustic_strict_sample_rate_and_filter_validation(self) -> None:
+        """strict_sample_rate rejects mismatched pipeline rates; invalid filter cutoffs fail fast."""
+        pipeline_44k = AcousticPipeline(sample_rate=44100)
+        frame_22k = SignalFrame(
+            modality="acoustic",
+            timestamp=self.ts,
+            source_id="rate_22k",
+            sample_rate=22050.0,
+            samples=generate_sine_wave(440.0, duration=0.2, sample_rate=22050),
+        )
+        # Non-strict mode allows pipeline reuse across sample rates when filters are compatible
+        ff = process_acoustic(frame_22k, pipeline=pipeline_44k, strict_sample_rate=False)
+        self.assertEqual(ff.modality, "acoustic")
+
+        # Strict mode rejects mismatched frame vs pipeline sample_rate
+        with self.assertRaises(ValueError):
+            process_acoustic(frame_22k, pipeline=pipeline_44k, strict_sample_rate=True)
+
+        with self.assertRaises(TypeError):
+            process_acoustic(frame_22k, pipeline=pipeline_44k, strict_sample_rate="yes")  # type: ignore[arg-type]
+
+        # Filter cutoff valid at 44100 Hz (Nyquist 22050 Hz) but invalid at 22050 Hz (Nyquist 11025 Hz)
+        high_lp = AcousticPipeline(
+            sample_rate=44100,
+            filter_config=FilterConfig(filter_type="lowpass", cutoff_freq=18000.0, enabled=True),
+        )
+        with self.assertRaises(ValueError):
+            process_acoustic(frame_22k, pipeline=high_lp)
+
+    def test_end_to_end_wav_source_to_alert_and_stream_frames_intact(self) -> None:
+        """WAV -> BufferedAcousticSource -> process_acoustic -> MLAdapter -> AlertHandler + stream_frames parity."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            wav_path = Path(tmpdir) / "covert_burst.wav"
+            anom = generate_acoustic_anomaly(
+                base_frequency=120.0,
+                duration=0.4,
+                sample_rate=self.sr,
+                anomaly_type="frequency_shift",
+                shift_hz=80.0,
+                amplitude=0.9,
+                seed=21,
+            )
+            write_wav(wav_path, anom, sample_rate=self.sr)
+
+            start_ts = datetime(2026, 12, 3, 20, 0, 0, tzinfo=timezone.utc)
+            src = BufferedAcousticSource.from_wav(
+                wav_path,
+                frame_size=4096,
+                hop_size=2048,
+                start_timestamp=start_ts,
+            )
+            pipeline = AcousticPipeline(sample_rate=self.sr)
+            adapter = AcousticMLAdapter(anomaly_threshold=0.05)
+            alert_handler = AcousticAlertHandler()
+
+            feature_frames = [
+                process_acoustic(sf, pipeline=pipeline, strict_sample_rate=True)
+                for sf in src.iter_frames()
+            ]
+            self.assertGreater(len(feature_frames), 1)
+
+            events = [adapter.evaluate_feature_frame(ff) for ff in feature_frames]
+            statuses = [alert_handler.process_event(evt) for evt in events]
+            self.assertEqual(len(statuses), len(feature_frames))
+            self.assertTrue(all(evt.timestamp.tzinfo == timezone.utc for evt in events))
+            self.assertTrue(all(evt.source_id == "covert_burst" for evt in events))
+
+            # Regression check: Day 1 stream_frames() remains intact and yields matching features
+            from acoustic.audio_io import read_wav
+
+            loaded_audio, loaded_sr = read_wav(wav_path, mono=True)
+            stream_results = list(
+                pipeline.stream_frames(
+                    loaded_audio,
+                    frame_size=4096,
+                    hop_size=2048,
+                    source_id="covert_burst",
+                    sample_rate=loaded_sr,
+                )
+            )
+            self.assertEqual(len(stream_results), len(feature_frames))
+            np.testing.assert_allclose(
+                stream_results[0].feature_frame.features,
+                feature_frames[0].features,
+                rtol=1e-12,
+            )
 
 
 if __name__ == "__main__":

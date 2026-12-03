@@ -60,16 +60,33 @@ class DetectionEvent:
     frequency: Optional[float] = None
 
     def __post_init__(self) -> None:
+        if not isinstance(self.timestamp, datetime):
+            raise TypeError(
+                f"timestamp must be a datetime object, got {type(self.timestamp).__name__}."
+            )
+        if self.timestamp.tzinfo is None:
+            self.timestamp = self.timestamp.replace(tzinfo=timezone.utc)
+        else:
+            self.timestamp = self.timestamp.astimezone(timezone.utc)
         if self.modality not in ("acoustic", "rf"):
             raise ValueError(f"modality must be 'acoustic' or 'rf', got '{self.modality}'.")
         if not isinstance(self.source_id, str) or len(self.source_id.strip()) == 0:
             raise ValueError("source_id must be a non-empty string.")
-        if not isinstance(self.anomaly_score, (int, float)) or not math.isfinite(self.anomaly_score):
+        self.source_id = self.source_id.strip()
+        if (
+            isinstance(self.anomaly_score, bool)
+            or not isinstance(self.anomaly_score, (int, float))
+            or not math.isfinite(self.anomaly_score)
+        ):
             raise ValueError(f"anomaly_score must be a finite number, got {self.anomaly_score}.")
         if not isinstance(self.is_anomaly, bool):
             raise TypeError(f"is_anomaly must be a bool, got {type(self.is_anomaly).__name__}.")
         if self.frequency is not None:
-            if not isinstance(self.frequency, (int, float)) or not math.isfinite(self.frequency):
+            if (
+                isinstance(self.frequency, bool)
+                or not isinstance(self.frequency, (int, float))
+                or not math.isfinite(self.frequency)
+            ):
                 raise ValueError(f"frequency must be numeric and finite, got {self.frequency}.")
 
     def to_dict(self) -> Dict[str, Any]:
@@ -181,6 +198,11 @@ class AcousticMLAdapter:
         Dict[str, float]
             Dictionary strictly adhering to Member 04's FEATURES list.
         """
+        if not isinstance(acoustic_features, dict):
+            raise TypeError(
+                f"acoustic_features must be a dict, got {type(acoustic_features).__name__}."
+            )
+
         rms = float(acoustic_features.get("rms_energy", 0.0))
         power = float(rms**2)
 
@@ -194,13 +216,17 @@ class AcousticMLAdapter:
             # Heuristic proxy if magnitude spectrum is omitted
             entropy = min(1.0, float(bw / max(1.0, peak_f + bw)))
 
-        return {
+        adapted = {
             "bandwidth": bw,
             "noise_level": noise,
             "peak_frequency": peak_f,
             "signal_power": power,
             "spectral_entropy": entropy,
         }
+        for key, val in adapted.items():
+            if not math.isfinite(val):
+                raise ValueError(f"Adapted ML feature '{key}' must be finite, got {val}.")
+        return adapted
 
     def evaluate_features(
         self,
@@ -227,9 +253,13 @@ class AcousticMLAdapter:
         DetectionEvent
             Normalized anomaly detection event.
         """
-        ts = timestamp or datetime.now(timezone.utc)
+        ts = timestamp if timestamp is not None else datetime.now(timezone.utc)
+        if not isinstance(ts, datetime):
+            raise TypeError(f"timestamp must be a datetime object, got {type(ts).__name__}.")
         if ts.tzinfo is None:
             ts = ts.replace(tzinfo=timezone.utc)
+        else:
+            ts = ts.astimezone(timezone.utc)
 
         ml_dict = self.adapt_features(features, spectral_magnitudes=spectral_magnitudes)
         dominant_f = ml_dict["peak_frequency"]
@@ -259,8 +289,40 @@ class AcousticMLAdapter:
         frame: FeatureFrame,
         spectral_magnitudes: Optional[np.ndarray] = None,
     ) -> DetectionEvent:
-        """Evaluate a standard FeatureFrame instance directly."""
+        """Evaluate a validated acoustic `FeatureFrame` instance directly."""
+        if not isinstance(frame, FeatureFrame):
+            raise TypeError(
+                f"frame must be a FeatureFrame instance, got {type(frame).__name__}."
+            )
+        if frame.modality != "acoustic":
+            raise ValueError(
+                f"AcousticMLAdapter requires modality='acoustic', got '{frame.modality}'."
+            )
+        if not isinstance(frame.features, np.ndarray) or frame.features.ndim != 1:
+            raise ValueError("FeatureFrame.features must be a 1D NumPy ndarray.")
+        if frame.features.size == 0:
+            raise ValueError("FeatureFrame.features must not be empty.")
+        if len(frame.features) != len(frame.feature_names):
+            raise ValueError(
+                f"FeatureFrame length mismatch: {len(frame.features)} values vs "
+                f"{len(frame.feature_names)} feature names."
+            )
+        if not np.all(np.isfinite(frame.features)):
+            raise ValueError("FeatureFrame.features contains non-finite values (NaN or Inf).")
+
         fmap = frame.get_feature_map()
+        required_keys = {
+            "dominant_frequency",
+            "rms_energy",
+            "spectral_bandwidth",
+            "zero_crossing_rate",
+        }
+        missing = sorted(required_keys - set(fmap.keys()))
+        if missing:
+            raise ValueError(
+                f"FeatureFrame is missing required acoustic features: {missing}."
+            )
+
         return self.evaluate_features(
             features=fmap,
             source_id=frame.source_id,

@@ -15,13 +15,26 @@ Owner: Member 03 – DSP & Acoustic Engineer
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import math
-from typing import Any, Dict, Literal, Optional
+from pathlib import Path
+from typing import Any, Dict, Iterator, Literal, Optional, Union
 import numpy as np
 
+from acoustic.audio_io import read_wav
 from acoustic.features import FeatureFrame
 from acoustic.pipeline import AcousticPipeline
 
 Modality = Literal["rf", "acoustic"]
+
+
+def _normalize_utc_timestamp(ts: datetime, field_name: str = "timestamp") -> datetime:
+    """Validate that a value is a datetime and normalize it to timezone-aware UTC."""
+    if not isinstance(ts, datetime):
+        raise TypeError(
+            f"{field_name} must be a datetime object, got {type(ts).__name__}."
+        )
+    if ts.tzinfo is None:
+        return ts.replace(tzinfo=timezone.utc)
+    return ts.astimezone(timezone.utc)
 
 
 def _validate_positive_finite_rate(sample_rate: Any) -> float:
@@ -71,12 +84,7 @@ class SignalFrame:
                 f"modality must be 'acoustic' or 'rf', got '{self.modality}'."
             )
 
-        if not isinstance(self.timestamp, datetime):
-            raise TypeError(
-                f"timestamp must be a datetime object, got {type(self.timestamp).__name__}."
-            )
-        if self.timestamp.tzinfo is None:
-            self.timestamp = self.timestamp.replace(tzinfo=timezone.utc)
+        self.timestamp = _normalize_utc_timestamp(self.timestamp, field_name="timestamp")
 
         if not isinstance(self.source_id, str) or len(self.source_id.strip()) == 0:
             raise ValueError(
@@ -114,6 +122,21 @@ class SignalFrame:
         if not np.all(np.isfinite(self.samples)):
             raise ValueError("samples array contains non-finite values (NaN or Inf).")
 
+    @property
+    def num_samples(self) -> int:
+        """Number of discrete time samples along the primary axis."""
+        return int(self.samples.shape[0])
+
+    @property
+    def num_channels(self) -> int:
+        """Number of signal channels (1 for 1D arrays, shape[1] for 2D arrays)."""
+        return 1 if self.samples.ndim == 1 else int(self.samples.shape[1])
+
+    @property
+    def duration_seconds(self) -> float:
+        """Frame duration in seconds computed from num_samples and sample_rate."""
+        return float(self.num_samples / self.sample_rate)
+
     def to_dict(self) -> Dict[str, Any]:
         """Serialize SignalFrame metadata and samples to a JSON-friendly dictionary."""
         if np.iscomplexobj(self.samples):
@@ -140,6 +163,36 @@ class AcousticSource:
         """Return the next audio frame from a simulator or acquisition adapter."""
         raise NotImplementedError
 
+    def iter_frames(self, max_frames: Optional[int] = None) -> Iterator[SignalFrame]:
+        """Yield sequential `SignalFrame` blocks until exhausted or `max_frames` reached.
+
+        Parameters
+        ----------
+        max_frames : Optional[int], optional
+            Optional maximum number of frames to yield. If None, yields until
+            `read_frame()` raises `EOFError`.
+        """
+        if max_frames is not None:
+            if isinstance(max_frames, bool) or not isinstance(
+                max_frames, (int, np.integer)
+            ):
+                raise TypeError(
+                    f"max_frames must be a positive integer, got {type(max_frames).__name__}."
+                )
+            if int(max_frames) <= 0:
+                raise ValueError(f"max_frames must be positive, got {max_frames}.")
+            limit = int(max_frames)
+        else:
+            limit = None
+
+        count = 0
+        while limit is None or count < limit:
+            try:
+                yield self.read_frame()
+            except EOFError:
+                break
+            count += 1
+
 
 class BufferedAcousticSource(AcousticSource):
     """Software-only `AcousticSource` reading sequential frames from an audio array.
@@ -157,11 +210,14 @@ class BufferedAcousticSource(AcousticSource):
         Sampling rate in Hz (default 44100).
     frame_size : int, optional
         Number of samples per emitted `SignalFrame` (default 4096).
+    hop_size : Optional[int], optional
+        Number of samples to advance between consecutive frame starts.
+        If None, defaults to `frame_size` (non-overlapping frames).
     source_id : str, optional
         Stable source identifier assigned to emitted frames (default `'acoustic_buffer'`).
     start_timestamp : Optional[datetime], optional
         Optional initial UTC timestamp. If provided, each frame timestamp advances
-        deterministically by `frame_size / sample_rate` seconds. If None, current
+        deterministically by `hop_size / sample_rate` seconds. If None, current
         UTC time is recorded on each `read_frame()` call.
     loop : bool, optional
         If True, wrap around to the beginning after the last complete frame
@@ -176,6 +232,7 @@ class BufferedAcousticSource(AcousticSource):
         source_id: str = "acoustic_buffer",
         start_timestamp: Optional[datetime] = None,
         loop: bool = False,
+        hop_size: Optional[int] = None,
     ) -> None:
         if not isinstance(samples, np.ndarray):
             raise TypeError(
@@ -212,18 +269,26 @@ class BufferedAcousticSource(AcousticSource):
         if int(frame_size) <= 0:
             raise ValueError(f"frame_size must be positive, got {frame_size}.")
 
+        if hop_size is None:
+            resolved_hop = int(frame_size)
+        else:
+            if isinstance(hop_size, bool) or not isinstance(hop_size, (int, np.integer)):
+                raise TypeError(
+                    f"hop_size must be an integer, got {type(hop_size).__name__}."
+                )
+            if int(hop_size) <= 0:
+                raise ValueError(f"hop_size must be positive, got {hop_size}.")
+            resolved_hop = int(hop_size)
+
         if not isinstance(source_id, str) or len(source_id.strip()) == 0:
             raise ValueError(
                 f"source_id must be a non-empty string, got '{source_id}'."
             )
 
         if start_timestamp is not None:
-            if not isinstance(start_timestamp, datetime):
-                raise TypeError(
-                    f"start_timestamp must be a datetime object, got {type(start_timestamp).__name__}."
-                )
-            if start_timestamp.tzinfo is None:
-                start_timestamp = start_timestamp.replace(tzinfo=timezone.utc)
+            start_timestamp = _normalize_utc_timestamp(
+                start_timestamp, field_name="start_timestamp"
+            )
 
         if not isinstance(loop, bool):
             raise TypeError(f"loop must be a bool, got {type(loop).__name__}.")
@@ -231,6 +296,7 @@ class BufferedAcousticSource(AcousticSource):
         self._samples = clean_samples
         self.sample_rate = int(sample_rate)
         self.frame_size = int(frame_size)
+        self.hop_size = resolved_hop
         self.source_id = source_id.strip()
         self.start_timestamp = start_timestamp
         self.loop = loop
@@ -244,10 +310,36 @@ class BufferedAcousticSource(AcousticSource):
         self._offset = 0
         self._frames_emitted = 0
 
+    @classmethod
+    def from_wav(
+        cls,
+        file_path: Union[str, Path],
+        frame_size: int = 4096,
+        hop_size: Optional[int] = None,
+        source_id: Optional[str] = None,
+        start_timestamp: Optional[datetime] = None,
+        loop: bool = False,
+    ) -> "BufferedAcousticSource":
+        """Create a `BufferedAcousticSource` by loading an uncompressed WAV file."""
+        path_obj = Path(file_path)
+        audio_data, file_sr = read_wav(path_obj, mono=True)
+        resolved_sid = path_obj.stem if source_id is None else source_id
+        return cls(
+            samples=audio_data,
+            sample_rate=file_sr,
+            frame_size=frame_size,
+            hop_size=hop_size,
+            source_id=resolved_sid,
+            start_timestamp=start_timestamp,
+            loop=loop,
+        )
+
     @property
     def total_frames(self) -> int:
         """Total number of complete frames available in the buffer."""
-        return len(self._samples) // self.frame_size
+        if len(self._samples) < self.frame_size:
+            return 0
+        return (len(self._samples) - self.frame_size) // self.hop_size + 1
 
     @property
     def remaining_frames(self) -> int:
@@ -255,7 +347,7 @@ class BufferedAcousticSource(AcousticSource):
         remaining_samples = len(self._samples) - self._offset
         if remaining_samples < self.frame_size:
             return 0
-        return remaining_samples // self.frame_size
+        return (remaining_samples - self.frame_size) // self.hop_size + 1
 
     def reset(self) -> None:
         """Rewind the buffer cursor back to the beginning."""
@@ -275,12 +367,12 @@ class BufferedAcousticSource(AcousticSource):
         chunk = self._samples[self._offset : self._offset + self.frame_size].copy()
 
         if self.start_timestamp is not None:
-            elapsed_s = (self._frames_emitted * self.frame_size) / float(self.sample_rate)
+            elapsed_s = (self._frames_emitted * self.hop_size) / float(self.sample_rate)
             ts = self.start_timestamp + timedelta(seconds=elapsed_s)
         else:
             ts = datetime.now(timezone.utc)
 
-        self._offset += self.frame_size
+        self._offset += self.hop_size
         self._frames_emitted += 1
 
         return SignalFrame(
@@ -296,6 +388,7 @@ def process_acoustic(
     frame: SignalFrame,
     pipeline: Optional[AcousticPipeline] = None,
     base_frequency: Optional[float] = None,
+    strict_sample_rate: bool = False,
 ) -> FeatureFrame:
     """Validate and process an acoustic `SignalFrame` into a `FeatureFrame`.
 
@@ -311,6 +404,9 @@ def process_acoustic(
         `AcousticPipeline(sample_rate=int(frame.sample_rate))` is used.
     base_frequency : Optional[float], optional
         Optional fundamental frequency in Hz forwarded to `pipeline.process()`.
+    strict_sample_rate : bool, optional
+        If True and `pipeline` is supplied, require `int(frame.sample_rate)`
+        to match `pipeline.sample_rate` exactly (default False).
 
     Returns
     -------
@@ -320,11 +416,13 @@ def process_acoustic(
     Raises
     ------
     TypeError
-        If `frame` is not a `SignalFrame` or `pipeline` is not an `AcousticPipeline`.
+        If `frame` is not a `SignalFrame`, `pipeline` is not an
+        `AcousticPipeline`, or `strict_sample_rate` is not a bool.
     ValueError
         If `frame.modality` is not `"acoustic"`, `frame.sample_rate` is not a
-        positive integer value, or `frame.samples` is shorter than the pipeline
-        spectrogram window.
+        positive integer value, `strict_sample_rate=True` detects a mismatch,
+        an enabled filter is invalid for `frame.sample_rate`, or
+        `frame.samples` is shorter than the pipeline spectrogram window.
     """
     if not isinstance(frame, SignalFrame):
         raise TypeError(
@@ -333,6 +431,10 @@ def process_acoustic(
     if frame.modality != "acoustic":
         raise ValueError(
             f"process_acoustic requires modality='acoustic', got '{frame.modality}'."
+        )
+    if not isinstance(strict_sample_rate, bool):
+        raise TypeError(
+            f"strict_sample_rate must be a bool, got {type(strict_sample_rate).__name__}."
         )
 
     if not float(frame.sample_rate).is_integer():
@@ -348,6 +450,13 @@ def process_acoustic(
             raise TypeError(
                 f"pipeline must be an AcousticPipeline instance, got {type(pipeline).__name__}."
             )
+        if strict_sample_rate and sr != pipeline.sample_rate:
+            raise ValueError(
+                f"Frame sample_rate ({sr} Hz) does not match pipeline sample_rate "
+                f"({pipeline.sample_rate} Hz)."
+            )
+        if pipeline.filter_config is not None and pipeline.filter_config.enabled:
+            pipeline.filter_config.validate(sr)
         active_pipeline = pipeline
 
     result = active_pipeline.process(

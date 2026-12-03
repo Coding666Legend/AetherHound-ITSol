@@ -1,6 +1,6 @@
 """Unit and integration tests for AcousticMLAdapter and DetectionEvent."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import unittest
 import numpy as np
 
@@ -128,6 +128,82 @@ class TestAcousticMLAdapter(unittest.TestCase):
         self.assertIsInstance(evt, DetectionEvent)
         self.assertEqual(evt.source_id, "frame_test")
         self.assertEqual(evt.frequency, 440.0)
+
+    def test_evaluate_feature_frame_rejects_wrong_modality_and_invalid_schema(self):
+        """evaluate_feature_frame enforces acoustic modality and valid schema/values."""
+        adapter = AcousticMLAdapter()
+
+        with self.assertRaises(TypeError):
+            adapter.evaluate_feature_frame("not_a_feature_frame")  # type: ignore[arg-type]
+
+        rf_frame = FeatureFrame(
+            modality="rf",
+            source_id="rf_src",
+            features=np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float64),
+            feature_names=[
+                "dominant_frequency",
+                "rms_energy",
+                "spectral_bandwidth",
+                "zero_crossing_rate",
+            ],
+        )
+        with self.assertRaises(ValueError):
+            adapter.evaluate_feature_frame(rf_frame)
+
+        mismatched_frame = FeatureFrame(
+            modality="acoustic",
+            source_id="mismatch",
+            features=np.array([100.0, 0.5], dtype=np.float64),
+            feature_names=["dominant_frequency"],
+        )
+        with self.assertRaises(ValueError):
+            adapter.evaluate_feature_frame(mismatched_frame)
+
+        nan_frame = FeatureFrame(
+            modality="acoustic",
+            source_id="nan_src",
+            features=np.array([440.0, float("nan"), 50.0, 0.05], dtype=np.float64),
+            feature_names=[
+                "dominant_frequency",
+                "rms_energy",
+                "spectral_bandwidth",
+                "zero_crossing_rate",
+            ],
+        )
+        with self.assertRaises(ValueError):
+            adapter.evaluate_feature_frame(nan_frame)
+
+        incomplete_frame = FeatureFrame(
+            modality="acoustic",
+            source_id="incomplete",
+            features=np.array([440.0, 0.5], dtype=np.float64),
+            feature_names=["dominant_frequency", "rms_energy"],
+        )
+        with self.assertRaises(ValueError):
+            adapter.evaluate_feature_frame(incomplete_frame)
+
+    def test_detection_event_timestamp_utc_normalization_and_adapt_guards(self):
+        """DetectionEvent normalizes timestamps to UTC; adapt_features guards bad inputs."""
+        ist = timezone(timedelta(hours=5, minutes=30))
+        evt = DetectionEvent(
+            timestamp=datetime(2026, 12, 3, 18, 30, 0, tzinfo=ist),
+            modality="acoustic",
+            source_id="  tz_test  ",
+            anomaly_score=0.2,
+            is_anomaly=True,
+        )
+        self.assertEqual(evt.timestamp.tzinfo, timezone.utc)
+        self.assertEqual(evt.timestamp, datetime(2026, 12, 3, 13, 0, 0, tzinfo=timezone.utc))
+        self.assertEqual(evt.source_id, "tz_test")
+
+        with self.assertRaises(TypeError):
+            DetectionEvent(timestamp="2026-12-03")  # type: ignore[arg-type]
+
+        adapter = AcousticMLAdapter()
+        with self.assertRaises(TypeError):
+            adapter.adapt_features(["bad"])  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            adapter.adapt_features({"rms_energy": float("nan"), "dominant_frequency": 100.0})
 
 
 if __name__ == "__main__":

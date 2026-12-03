@@ -61,8 +61,8 @@ The acoustic package is structured into modular Python components:
 11. **`alert.py`** *(Implemented in Week 3)*
     Responsible for acoustic anomaly alert state management (`NORMAL`, `ALERT`, `MUTED`), visual status formatting for Member 01's UI (`UIStatusPayload`), and rate-limited buzzer triggering with debounce/cooldown to prevent buzzer flooding on continuous anomaly streams. Provides `AcousticAlertHandler`, `AlertConfig`, `AlertState`, and `UIStatusPayload`.
 
-12. **`interface.py`** *(Implemented in Week 4 — Day 2)*
-    Provides the software-only acoustic integration interface aligned with the proposed module contracts (`SignalFrame`, `AcousticSource`, `BufferedAcousticSource`, and `process_acoustic()`), enabling uniform frame acquisition and pipeline feature extraction without hardware or PyAudio dependencies.
+12. **`interface.py`** *(Implemented in Week 4 — Day 2; hardened in Day 3)*
+    Provides the software-only acoustic integration interface aligned with the proposed module contracts (`SignalFrame`, `AcousticSource`, `BufferedAcousticSource`, and `process_acoustic()`), enabling uniform frame acquisition (buffer/WAV), overlapping frame iteration, strict sample-rate/UTC validation, and pipeline feature extraction without hardware or PyAudio dependencies.
 
 ---
 
@@ -359,7 +359,8 @@ Translates Member 03's acoustic descriptors to Member 04's exact feature contrac
   - `bandwidth` = spectral bandwidth (Hz)
   - `noise_level` = zero crossing rate
   - `spectral_entropy` = normalized Shannon spectral entropy in $[0.0, 1.0]$ via `compute_spectral_entropy()`
-- **Output:** Standardized `DetectionEvent` (`timestamp`, `modality="acoustic"`, `source_id`, `anomaly_score`, `is_anomaly`, `frequency`).
+- **Output:** Standardized `DetectionEvent` (`timestamp`, `modality="acoustic"`, `source_id`, `anomaly_score`, `is_anomaly`, `frequency`) with UTC timestamp normalization.
+- **Schema & Modality Validation:** `AcousticMLAdapter.evaluate_feature_frame()` enforces `modality == "acoustic"`, finite 1D feature arrays matching `feature_names`, and presence of required acoustic descriptors (`rms_energy`, `dominant_frequency`, `spectral_bandwidth`, `zero_crossing_rate`).
 
 ---
 
@@ -378,10 +379,10 @@ Handles anomaly states and coordinates with Member 01's terminal UI:
 
 Provides a minimal, software-only acquisition and processing integration boundary matching the `SignalFrame`, `AcousticSource`, and `process_acoustic()` contracts:
 
-- **`SignalFrame(modality, timestamp, source_id, sample_rate, samples)`**: Validated raw signal block dataclass (`modality` in `{"acoustic", "rf"}`, UTC timezone-aware `timestamp`, non-empty `source_id`, positive finite `sample_rate`, finite `samples` array). Acoustic frames expect real floating-point normalized audio arrays.
-- **`AcousticSource`**: Acquisition base interface defining `read_frame() -> SignalFrame`.
-- **`BufferedAcousticSource(samples, sample_rate=44100, frame_size=4096, source_id='acoustic_buffer', start_timestamp=None, loop=False)`**: Software-only `AcousticSource` reading sequential frames from an in-memory NumPy audio buffer (synthetic or WAV-loaded), supporting 2D stereo downmix, optional looping, `reset()`, and `EOFError` on end-of-buffer.
-- **`process_acoustic(frame, pipeline=None, base_frequency=None) -> FeatureFrame`**: Rejects non-`"acoustic"` frames, validates integer sample rate, and runs `frame.samples` through `AcousticPipeline.process()` to return a standardized `FeatureFrame`.
+- **`SignalFrame(modality, timestamp, source_id, sample_rate, samples)`**: Validated raw signal block dataclass (`modality` in `{"acoustic", "rf"}`, UTC-normalized timezone-aware `timestamp`, non-empty `source_id`, positive finite `sample_rate`, finite `samples` array). Acoustic frames expect real floating-point normalized audio arrays; exposes `num_samples`, `num_channels`, and `duration_seconds`.
+- **`AcousticSource`**: Acquisition base interface defining `read_frame() -> SignalFrame` and `iter_frames(max_frames=None)` for bounded or full stream iteration until `EOFError`.
+- **`BufferedAcousticSource(samples, sample_rate=44100, frame_size=4096, source_id='acoustic_buffer', start_timestamp=None, loop=False, hop_size=None)`**: Software-only `AcousticSource` reading sequential (overlapping or non-overlapping) frames from an in-memory NumPy audio buffer or WAV file via `BufferedAcousticSource.from_wav()`, supporting 2D stereo downmix, deterministic `hop_size`-aligned timestamps, optional looping, `reset()`, and `EOFError` on end-of-buffer.
+- **`process_acoustic(frame, pipeline=None, base_frequency=None, strict_sample_rate=False) -> FeatureFrame`**: Rejects non-`"acoustic"` frames, validates integer sample rate (optionally enforcing exact match against `pipeline.sample_rate` and validating enabled filter cutoffs against `frame.sample_rate`), and runs `frame.samples` through `AcousticPipeline.process()` to return a standardized `FeatureFrame`.
 
 ```python
 from acoustic import (
