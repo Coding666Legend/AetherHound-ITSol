@@ -205,6 +205,42 @@ class TestAcousticMLAdapter(unittest.TestCase):
         with self.assertRaises(ValueError):
             adapter.adapt_features({"rms_energy": float("nan"), "dominant_frequency": 100.0})
 
+    def test_predict_matches_evaluate_feature_frame(self):
+        """AcousticMLAdapter.predict() matches evaluate_feature_frame() contract."""
+        adapter = AcousticMLAdapter(anomaly_threshold=0.1)
+        frame = FeatureFrame(
+            modality="acoustic",
+            timestamp=datetime(2026, 12, 4, 12, 0, 0, tzinfo=timezone.utc),
+            source_id="predict_test",
+            features=np.array([440.0, 0.8, 50.0, 450.0, 500.0, 0.05], dtype=np.float64),
+            feature_names=[
+                "dominant_frequency",
+                "rms_energy",
+                "spectral_bandwidth",
+                "spectral_centroid",
+                "spectral_rolloff",
+                "zero_crossing_rate",
+            ],
+        )
+        evt_eval = adapter.evaluate_feature_frame(frame)
+        evt_pred = adapter.predict(frame)
+        self.assertEqual(evt_pred.to_dict(), evt_eval.to_dict())
+
+        with self.assertRaises(ValueError):
+            adapter.predict(
+                FeatureFrame(
+                    modality="rf",
+                    source_id="rf_bad",
+                    features=np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float64),
+                    feature_names=[
+                        "dominant_frequency",
+                        "rms_energy",
+                        "spectral_bandwidth",
+                        "zero_crossing_rate",
+                    ],
+                )
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

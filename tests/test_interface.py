@@ -27,12 +27,14 @@ from acoustic import (
     FeatureFrame,
     FilterConfig,
     SignalFrame,
+    SimulatedAcousticSource,
     SpectrogramConfig,
     UIStatusPayload,
     generate_acoustic_anomaly,
     generate_fan_noise,
     generate_sine_wave,
     process_acoustic,
+    process_acoustic_stream,
     write_wav,
 )
 
@@ -614,6 +616,133 @@ class TestProcessAcoustic(unittest.TestCase):
                 feature_frames[0].features,
                 rtol=1e-12,
             )
+
+    def test_process_acoustic_stream_with_buffered_and_invalid_source(self) -> None:
+        """process_acoustic_stream() yields FeatureFrames and rejects non-AcousticSource."""
+        src = BufferedAcousticSource(
+            samples=self.fan_audio,
+            sample_rate=self.sr,
+            frame_size=4096,
+            source_id="stream_src",
+        )
+        pipeline = AcousticPipeline(sample_rate=self.sr)
+        frames = list(
+            process_acoustic_stream(
+                src,
+                pipeline=pipeline,
+                strict_sample_rate=True,
+                max_frames=2,
+            )
+        )
+        self.assertEqual(len(frames), 2)
+        for ff in frames:
+            self.assertIsInstance(ff, FeatureFrame)
+            self.assertEqual(ff.modality, "acoustic")
+            self.assertEqual(ff.source_id, "stream_src")
+
+        with self.assertRaises(TypeError):
+            list(process_acoustic_stream("not_a_source"))  # type: ignore[arg-type]
+
+
+class TestSimulatedAcousticSource(unittest.TestCase):
+    """Test suite for SimulatedAcousticSource and full-chain integration."""
+
+    def setUp(self) -> None:
+        self.sr = 44100
+
+    def test_simulated_source_repeatability_and_reset(self) -> None:
+        """SimulatedAcousticSource produces repeatable deterministic frames across resets."""
+        start_ts = datetime(2026, 12, 4, 9, 0, 0, tzinfo=timezone.utc)
+        sim = SimulatedAcousticSource(
+            sample_rate=self.sr,
+            frame_size=4096,
+            base_frequency=120.0,
+            source_id="sim_rack_01",
+            seed=123,
+            max_frames=3,
+            start_timestamp=start_ts,
+        )
+        run1 = list(sim)  # exercises AcousticSource.__iter__
+        self.assertEqual(len(run1), 3)
+        with self.assertRaises(EOFError):
+            sim.read_frame()
+
+        for idx, frame in enumerate(run1):
+            self.assertEqual(frame.modality, "acoustic")
+            self.assertEqual(frame.source_id, "sim_rack_01")
+            self.assertEqual(frame.sample_rate, float(self.sr))
+            self.assertEqual(len(frame.samples), 4096)
+            expected_ts = start_ts + timedelta(seconds=(idx * 4096) / self.sr)
+            self.assertEqual(frame.timestamp, expected_ts)
+
+        sim.reset()
+        run2 = list(sim)
+        self.assertEqual(len(run2), 3)
+        for f1, f2 in zip(run1, run2):
+            np.testing.assert_array_equal(f1.samples, f2.samples)
+            self.assertEqual(f1.timestamp, f2.timestamp)
+
+    def test_simulated_source_validation(self) -> None:
+        """SimulatedAcousticSource rejects invalid parameters."""
+        with self.assertRaises(TypeError):
+            SimulatedAcousticSource(sample_rate=True)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            SimulatedAcousticSource(sample_rate=0)
+        with self.assertRaises(ValueError):
+            SimulatedAcousticSource(frame_size=0)
+        with self.assertRaises(ValueError):
+            SimulatedAcousticSource(base_frequency=-50.0)
+        with self.assertRaises(ValueError):
+            SimulatedAcousticSource(source_id="  ")
+        with self.assertRaises(ValueError):
+            SimulatedAcousticSource(anomaly_frames=[-1])
+        with self.assertRaises(TypeError):
+            SimulatedAcousticSource(anomaly_frames=[True])  # type: ignore[list-item]
+        with self.assertRaises(ValueError):
+            SimulatedAcousticSource(max_frames=0)
+
+    def test_end_to_end_simulator_stream_predict_and_alert(self) -> None:
+        """SimulatedAcousticSource -> process_acoustic_stream -> MLAdapter.predict -> AlertHandler."""
+        start_ts = datetime(2026, 12, 4, 10, 0, 0, tzinfo=timezone.utc)
+        sim = SimulatedAcousticSource(
+            sample_rate=self.sr,
+            frame_size=4096,
+            base_frequency=120.0,
+            source_id="sim_covert",
+            anomaly_frames=[2],
+            anomaly_type="frequency_shift",
+            shift_hz=120.0,
+            seed=42,
+            max_frames=4,
+            start_timestamp=start_ts,
+        )
+        pipeline = AcousticPipeline(sample_rate=self.sr)
+        # Detector flags frequency shift above 180 Hz
+        adapter = AcousticMLAdapter(
+            detector_fn=lambda feat: {
+                "anomaly_score": 0.92 if feat["peak_frequency"] > 180.0 else 0.04,
+                "threshold": 0.20,
+                "is_anomaly": feat["peak_frequency"] > 180.0,
+            }
+        )
+        alert_handler = AcousticAlertHandler()
+
+        events = []
+        statuses = []
+        for ff in process_acoustic_stream(sim, pipeline=pipeline, strict_sample_rate=True):
+            evt = adapter.predict(ff)
+            status = alert_handler.process_event(evt)
+            events.append(evt)
+            statuses.append(status)
+
+        self.assertEqual(len(events), 4)
+        self.assertFalse(events[0].is_anomaly)
+        self.assertFalse(events[1].is_anomaly)
+        self.assertTrue(events[2].is_anomaly)
+        self.assertEqual(statuses[2].state, "ALERT")
+        self.assertTrue(statuses[2].is_red_alert)
+        self.assertEqual(events[2].source_id, "sim_covert")
+        self.assertEqual(events[2].timestamp.tzinfo, timezone.utc)
 
 
 if __name__ == "__main__":

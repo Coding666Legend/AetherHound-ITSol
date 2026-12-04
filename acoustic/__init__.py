@@ -39,7 +39,9 @@ from acoustic.interface import (
     BufferedAcousticSource,
     Modality,
     SignalFrame,
+    SimulatedAcousticSource,
     process_acoustic,
+    process_acoustic_stream,
 )
 from acoustic.alert import (
     AcousticAlertHandler,
@@ -89,6 +91,7 @@ __all__ = [
     "Modality",
     "ProcessingResult",
     "SignalFrame",
+    "SimulatedAcousticSource",
     "SpectrogramConfig",
     "UIStatusPayload",
     "analyze_harmonics",
@@ -111,6 +114,7 @@ __all__ = [
     "generate_fan_noise",
     "generate_sine_wave",
     "process_acoustic",
+    "process_acoustic_stream",
     "read_wav",
     "write_wav",
 ]

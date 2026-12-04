@@ -329,3 +329,14 @@ class AcousticMLAdapter:
             timestamp=frame.timestamp,
             spectral_magnitudes=spectral_magnitudes,
         )
+
+    def predict(
+        self,
+        frame: FeatureFrame,
+        spectral_magnitudes: Optional[np.ndarray] = None,
+    ) -> DetectionEvent:
+        """Predict anomaly status for a `FeatureFrame` per `docs/module_interfaces.md`."""
+        return self.evaluate_feature_frame(
+            frame,
+            spectral_magnitudes=spectral_magnitudes,
+        )
