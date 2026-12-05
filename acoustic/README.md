@@ -375,7 +375,7 @@ Handles anomaly states and coordinates with Member 01's terminal UI:
 
 ---
 
-## 13a. Week 4 Signal Frame Integration Interface (`interface.py`)
+## 14. Week 4 Signal Frame Integration Interface (`interface.py`)
 
 Provides a minimal, software-only acquisition and processing integration boundary matching the `SignalFrame`, `AcousticSource`, and `process_acoustic()` contracts:
 
@@ -388,59 +388,70 @@ Provides a minimal, software-only acquisition and processing integration boundar
 
 ```python
 from acoustic import (
+    AcousticAlertHandler,
+    AcousticMLAdapter,
     AcousticPipeline,
-    BufferedAcousticSource,
-    generate_fan_noise,
-    process_acoustic,
+    SimulatedAcousticSource,
+    process_acoustic_stream,
 )
 
-audio = generate_fan_noise(base_frequency=120.0, duration=1.0, sample_rate=44100, seed=42)
-source = BufferedAcousticSource(audio, sample_rate=44100, frame_size=4096, source_id="fan_sim")
+source = SimulatedAcousticSource(
+    sample_rate=44100,
+    frame_size=4096,
+    base_frequency=120.0,
+    source_id="fan_sim",
+    anomaly_frames=[2],
+    seed=42,
+    max_frames=4,
+)
 pipeline = AcousticPipeline(sample_rate=44100)
+adapter = AcousticMLAdapter()
+alert_handler = AcousticAlertHandler()
 
-signal_frame = source.read_frame()
-feature_frame = process_acoustic(signal_frame, pipeline=pipeline, base_frequency=120.0)
-print(feature_frame.modality, feature_frame.source_id, feature_frame.get_feature_map())
+for feature_frame in process_acoustic_stream(source, pipeline=pipeline, strict_sample_rate=True):
+    event = adapter.predict(feature_frame)
+    ui_status = alert_handler.process_event(event)
+    print(feature_frame.source_id, event.is_anomaly, ui_status.state)
 ```
 
 ---
 
-## 14. Technology Stack
+## 15. Technology Stack
 
 The module relies strictly on standard local scientific Python libraries:
 
 - **Python 3:** Core programming language ensuring cross-platform, local standalone execution.
 - **NumPy:** High-performance vectorized numerical operations, multidimensional array manipulations, and buffer management.
 - **SciPy:** Digital signal processing algorithms (`scipy.signal`), digital filter design, window functions, and frequency transforms.
-- **PyAudio:** Low-latency hardware microphone audio capture via PortAudio bindings.
+- **PyAudio:** Optional hardware microphone audio capture via PortAudio bindings (not required for software-only operation).
 - **SoundFile:** Uncompressed WAV file I/O ensuring precise sample-rate control and lossless floating-point representations.
 - **Matplotlib:** Static rendering and generation of spectrogram plots and spectral diagnostic figures.
 
 ---
 
-## 12. Offline-First Architecture
+## 16. Offline-First Architecture
 
 AetherHound is designed for high-security, air-gapped environments. Consequently, the acoustic DSP module adheres strictly to an offline-first architecture:
 
 - **Zero Cloud Dependencies:** No remote servers, external APIs, telemetry, or network-bound services are used.
-- **Standalone Local Execution:** All signal generation, filtering, transformations, and feature extractions execute entirely in local memory on the host system (e.g., standard Linux workstation or Raspberry Pi).
+- **Standalone Local Execution:** All signal generation, filtering, transformations, feature extractions, and simulated frame streaming execute entirely in local memory on the host system without physical microphone hardware.
 - **No Web Frameworks:** The module is a pure Python library designed to be invoked via CLI or local background services without web servers, browsers, HTML, or CSS.
 
 ---
 
-## 13. Future Integration
+## 17. Integration Contracts & Team Boundaries
 
-The acoustic DSP package is designed with clear modular boundaries:
+The acoustic DSP package exposes explicit, validated data contracts for cross-module integration:
 
-- **Member 01 (System Architecture & CLI Integration):** The acoustic module exposes standardized, reusable Python interfaces (such as audio frame containers and feature frames) allowing Member 01 to cleanly integrate acoustic acquisition and analysis into the unified AetherHound CLI application.
-- **Member 04 (Machine Learning & Anomaly Detection):** Extracted numerical acoustic feature vectors will adhere to stable, documented schemas consumable by Member 04's autoencoder and reconstruction-error anomaly models.
-- **Member 03 Ownership:** Member 03 maintains exclusive ownership of synthetic audio generation, signal acquisition, DSP filtering, spectral transformation, and acoustic feature engineering.
+- **Acquisition → Processing (`SignalFrame`, `AcousticSource`, `process_acoustic`):** Produces UTC-timestamped, finite floating-point `SignalFrame` blocks (`modality="acoustic"`) and transforms them into `FeatureFrame` objects via `AcousticPipeline`.
+- **Processing → ML Detection (`FeatureFrame`, `AcousticMLAdapter.predict`, `DetectionEvent`):** Maps acoustic descriptors to Member 04's schema (`bandwidth`, `noise_level`, `peak_frequency`, `signal_power`, `spectral_entropy`), rejects non-`"acoustic"` frames, and emits UTC-normalized `DetectionEvent` payloads.
+- **Detection → CLI / Alerting (`AcousticAlertHandler`, `UIStatusPayload`):** Translates `DetectionEvent` objects into `NORMAL` / `ALERT` / `MUTED` states with rate-limited buzzer triggering for Member 01's terminal interface.
 
 ---
 
-## 14. Dependencies & Linux Installation
+## 18. Dependencies & Linux Installation
 
-### 14.1 Dependency Classification
+### 18.1 Dependency Classification
 
 To maintain a clean offline-first footprint, dependencies are divided into **Required** (core DSP, synthetic signal generation, analysis, visualization) and **Optional** (hardware-dependent real-time microphone capture):
 
@@ -452,13 +463,13 @@ To maintain a clean offline-first footprint, dependencies are divided into **Req
 | **`matplotlib`** | **Required** | Spectrogram generation, frequency spectrum plotting | Shared across project |
 | **`pyaudio`** | **Optional** | Real-time live microphone stream acquisition | Optional (hardware capture only) |
 
-> **Note on Hardware Independence:** Synthetic audio generation, digital filtering, FFT, spectrogram calculation, and feature extraction operate completely without `pyaudio` or physical microphone hardware.
+> **Note on Hardware Independence:** Synthetic audio generation, digital filtering, FFT, spectrogram calculation, feature extraction, `BufferedAcousticSource`, and `SimulatedAcousticSource` operate completely without `pyaudio` or physical microphone hardware.
 
-### 14.2 Repository Dependency Strategy
+### 18.2 Repository Dependency Strategy
 
 To avoid duplicate configuration files and conflicting version constraints across team members, all project dependencies are managed centrally in the root [`requirements.txt`](../requirements.txt).
 
-### 14.3 Linux Installation Guide
+### 18.3 Linux Installation Guide
 
 #### Option A: Python Virtual Environment (Recommended)
 Modern Linux distributions (Debian 12+, Ubuntu 24.04+, Arch Linux) enforce [PEP 668](https://peps.python.org/pep-0668/) externally managed environments. A virtual environment is the recommended installation path:
@@ -501,7 +512,7 @@ If compiling `pyaudio` from source or linking against native audio libraries, in
   sudo dnf install libsndfile portaudio-devel
   ```
 
-### 14.4 Offline / Air-Gapped Deployment
+### 18.4 Offline / Air-Gapped Deployment
 For air-gapped computers with no internet access:
 1. On an internet-connected staging machine, download pre-built wheels:
    ```bash
@@ -512,6 +523,20 @@ For air-gapped computers with no internet access:
    ```bash
    pip install --no-index --find-links=./vendor/ -r requirements.txt
    ```
+
+---
+
+## 19. Running the Test Suite
+
+All acoustic unit, integration, and regression tests run offline using Python's built-in `unittest` runner:
+
+```bash
+# Run the complete acoustic test suite
+PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m unittest discover -s tests
+
+# Run specific integration and regression test modules
+PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m unittest tests.test_interface tests.test_ml_adapter tests.test_stream_frames -v
+```
 
 
 

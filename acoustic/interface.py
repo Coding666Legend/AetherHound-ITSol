@@ -468,6 +468,34 @@ class SimulatedAcousticSource(AcousticSource):
                 f"source_id must be a non-empty string, got '{source_id}'."
             )
 
+        valid_anomaly_types = ("frequency_shift", "pulsed_burst", "frequency_modulation")
+        if not isinstance(anomaly_type, str) or anomaly_type not in valid_anomaly_types:
+            raise ValueError(
+                f"anomaly_type must be one of {valid_anomaly_types}, got '{anomaly_type}'."
+            )
+
+        if (
+            isinstance(shift_hz, bool)
+            or not isinstance(shift_hz, (int, float, np.integer, np.floating))
+        ):
+            raise TypeError(
+                f"shift_hz must be numeric, got {type(shift_hz).__name__}."
+            )
+        if not math.isfinite(shift_hz):
+            raise ValueError(f"shift_hz must be finite, got {shift_hz}.")
+
+        if (
+            isinstance(noise_level, bool)
+            or not isinstance(noise_level, (int, float, np.integer, np.floating))
+        ):
+            raise TypeError(
+                f"noise_level must be numeric, got {type(noise_level).__name__}."
+            )
+        if not math.isfinite(noise_level) or float(noise_level) < 0.0 or float(noise_level) > 1.0:
+            raise ValueError(
+                f"noise_level must be in range [0.0, 1.0], got {noise_level}."
+            )
+
         anom_set: Set[int] = set()
         if anomaly_frames is not None:
             for idx in anomaly_frames:
@@ -688,6 +716,14 @@ def process_acoustic_stream(
     if not isinstance(source, AcousticSource):
         raise TypeError(
             f"source must be an AcousticSource instance, got {type(source).__name__}."
+        )
+    if pipeline is not None and not isinstance(pipeline, AcousticPipeline):
+        raise TypeError(
+            f"pipeline must be an AcousticPipeline instance, got {type(pipeline).__name__}."
+        )
+    if not isinstance(strict_sample_rate, bool):
+        raise TypeError(
+            f"strict_sample_rate must be a bool, got {type(strict_sample_rate).__name__}."
         )
 
     for frame in source.iter_frames(max_frames=max_frames):

@@ -642,6 +642,10 @@ class TestProcessAcoustic(unittest.TestCase):
 
         with self.assertRaises(TypeError):
             list(process_acoustic_stream("not_a_source"))  # type: ignore[arg-type]
+        with self.assertRaises(TypeError):
+            list(process_acoustic_stream(src, pipeline="bad_pipeline"))  # type: ignore[arg-type]
+        with self.assertRaises(TypeError):
+            list(process_acoustic_stream(src, strict_sample_rate="yes"))  # type: ignore[arg-type]
 
 
 class TestSimulatedAcousticSource(unittest.TestCase):
@@ -700,6 +704,18 @@ class TestSimulatedAcousticSource(unittest.TestCase):
             SimulatedAcousticSource(anomaly_frames=[True])  # type: ignore[list-item]
         with self.assertRaises(ValueError):
             SimulatedAcousticSource(max_frames=0)
+        with self.assertRaises(ValueError):
+            SimulatedAcousticSource(anomaly_type="unknown_type")
+        with self.assertRaises(TypeError):
+            SimulatedAcousticSource(shift_hz=True)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            SimulatedAcousticSource(shift_hz=float("nan"))
+        with self.assertRaises(TypeError):
+            SimulatedAcousticSource(noise_level=False)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            SimulatedAcousticSource(noise_level=-0.1)
+        with self.assertRaises(ValueError):
+            SimulatedAcousticSource(noise_level=1.5)
 
     def test_end_to_end_simulator_stream_predict_and_alert(self) -> None:
         """SimulatedAcousticSource -> process_acoustic_stream -> MLAdapter.predict -> AlertHandler."""

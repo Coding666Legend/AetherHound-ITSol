@@ -13,14 +13,13 @@ Responsibilities:
 Owner: Member 03 – DSP & Acoustic Engineer
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import math
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional
 import numpy as np
 
 from acoustic.features import FeatureFrame
-from acoustic.fft_analysis import compute_fft
 
 # Member 04 ML expected feature keys
 ML_EXPECTED_FEATURES: List[str] = [
