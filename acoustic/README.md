@@ -447,6 +447,12 @@ The acoustic DSP package exposes explicit, validated data contracts for cross-mo
 - **Processing → ML Detection (`FeatureFrame`, `AcousticMLAdapter.predict`, `DetectionEvent`):** Maps acoustic descriptors to Member 04's schema (`bandwidth`, `noise_level`, `peak_frequency`, `signal_power`, `spectral_entropy`), rejects non-`"acoustic"` frames, and emits UTC-normalized `DetectionEvent` payloads.
 - **Detection → CLI / Alerting (`AcousticAlertHandler`, `UIStatusPayload`):** Translates `DetectionEvent` objects into `NORMAL` / `ALERT` / `MUTED` states with rate-limited buzzer triggering for Member 01's terminal interface.
 
+### 17.1 Known Integration Dependencies
+
+- **Member 04 ML Inference (`ml.interface.detect_anomaly`):** Resides on `member/karthik` (not yet merged into `member/piyush`); `AcousticMLAdapter` accepts `detector_fn` for live delegation and provides deterministic threshold-based fallback scoring when running standalone.
+- **Member 01 System CLI & Event Routing:** Interface contracts (`SignalFrame`, `FeatureFrame`, `DetectionEvent`) follow `docs/module_interfaces.md` (`member/aditya`, not yet merged into `member/piyush`).
+- **Live Microphone Hardware (`recorder.py` / `pyaudio`):** Optional hardware-only capture is not implemented; `BufferedAcousticSource` (array/WAV) and `SimulatedAcousticSource` provide full software-only operation.
+
 ---
 
 ## 18. Dependencies & Linux Installation
