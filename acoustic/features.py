@@ -268,6 +268,8 @@ def create_feature_frame(
         if timestamp.tzinfo is None:
             # Attach UTC timezone if naive datetime is passed
             timestamp = timestamp.replace(tzinfo=timezone.utc)
+        else:
+            timestamp = timestamp.astimezone(timezone.utc)
 
     feature_dict = extract_acoustic_features(data, sample_rate=sample_rate)
 

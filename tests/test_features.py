@@ -1,6 +1,6 @@
 """Unit tests for the acoustic feature extraction module in AetherHound."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import unittest
 import numpy as np
 
@@ -182,6 +182,15 @@ class TestFeatures(unittest.TestCase):
         # Invalid timestamp type
         with self.assertRaises(TypeError):
             create_feature_frame(self.tone_1000, timestamp="2026-11-23")
+
+        # Non-UTC timezone-aware timestamp converted to UTC
+        ist = timezone(timedelta(hours=5, minutes=30))
+        ff = create_feature_frame(
+            self.tone_1000,
+            timestamp=datetime(2026, 12, 7, 18, 30, 0, tzinfo=ist),
+        )
+        self.assertEqual(ff.timestamp.tzinfo, timezone.utc)
+        self.assertEqual(ff.timestamp, datetime(2026, 12, 7, 13, 0, 0, tzinfo=timezone.utc))
 
     def test_invalid_parameters(self):
         """Verify error checking on invalid parameters."""

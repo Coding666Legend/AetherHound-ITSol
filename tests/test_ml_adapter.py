@@ -241,6 +241,32 @@ class TestAcousticMLAdapter(unittest.TestCase):
                 )
             )
 
+    def test_adapt_features_rejects_bool_and_malformed_detector_callback(self):
+        """adapt_features rejects bool values; evaluate_features validates detector_fn output."""
+        adapter = AcousticMLAdapter()
+        with self.assertRaises(TypeError):
+            adapter.adapt_features({"rms_energy": True, "dominant_frequency": 100.0})  # type: ignore[dict-item]
+
+        bad_type_adapter = AcousticMLAdapter(detector_fn=lambda _: "bad")  # type: ignore[arg-type, return-value]
+        with self.assertRaises(TypeError):
+            bad_type_adapter.evaluate_features({"rms_energy": 0.5, "dominant_frequency": 100.0})
+
+        missing_key_adapter = AcousticMLAdapter(detector_fn=lambda _: {"anomaly_score": 0.1})
+        with self.assertRaises(KeyError):
+            missing_key_adapter.evaluate_features({"rms_energy": 0.5, "dominant_frequency": 100.0})
+
+        bad_bool_adapter = AcousticMLAdapter(
+            detector_fn=lambda _: {"anomaly_score": 0.1, "is_anomaly": "yes"}
+        )
+        with self.assertRaises(TypeError):
+            bad_bool_adapter.evaluate_features({"rms_energy": 0.5, "dominant_frequency": 100.0})
+
+        bad_score_adapter = AcousticMLAdapter(
+            detector_fn=lambda _: {"anomaly_score": True, "is_anomaly": False}
+        )
+        with self.assertRaises(TypeError):
+            bad_score_adapter.evaluate_features({"rms_energy": 0.5, "dominant_frequency": 100.0})
+
 
 if __name__ == "__main__":
     unittest.main()

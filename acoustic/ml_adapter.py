@@ -16,6 +16,7 @@ Owner: Member 03 – DSP & Acoustic Engineer
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import math
+from numbers import Real
 from typing import Any, Callable, Dict, List, Optional
 import numpy as np
 
@@ -202,12 +203,20 @@ class AcousticMLAdapter:
                 f"acoustic_features must be a dict, got {type(acoustic_features).__name__}."
             )
 
-        rms = float(acoustic_features.get("rms_energy", 0.0))
+        def _get_numeric(key: str, default: float = 0.0) -> float:
+            val = acoustic_features.get(key, default)
+            if isinstance(val, bool) or not isinstance(val, Real):
+                raise TypeError(
+                    f"Acoustic feature '{key}' must be numeric, got {type(val).__name__}."
+                )
+            return float(val)
+
+        rms = _get_numeric("rms_energy", 0.0)
         power = float(rms**2)
 
-        peak_f = float(acoustic_features.get("dominant_frequency", 0.0))
-        bw = float(acoustic_features.get("spectral_bandwidth", 0.0))
-        noise = float(acoustic_features.get("zero_crossing_rate", 0.0))
+        peak_f = _get_numeric("dominant_frequency", 0.0)
+        bw = _get_numeric("spectral_bandwidth", 0.0)
+        noise = _get_numeric("zero_crossing_rate", 0.0)
 
         if spectral_magnitudes is not None:
             entropy = compute_spectral_entropy(spectral_magnitudes)
@@ -266,8 +275,26 @@ class AcousticMLAdapter:
         if self.detector_fn is not None:
             # Delegate to Member 04's trained model
             ml_res = self.detector_fn(ml_dict)
-            score = float(ml_res["anomaly_score"])
-            is_anom = bool(ml_res["is_anomaly"])
+            if not isinstance(ml_res, dict):
+                raise TypeError(
+                    f"detector_fn must return a dict, got {type(ml_res).__name__}."
+                )
+            if "anomaly_score" not in ml_res or "is_anomaly" not in ml_res:
+                raise KeyError(
+                    "detector_fn result must contain 'anomaly_score' and 'is_anomaly'."
+                )
+            raw_score = ml_res["anomaly_score"]
+            if isinstance(raw_score, bool) or not isinstance(raw_score, Real):
+                raise TypeError(
+                    f"detector_fn 'anomaly_score' must be numeric, got {type(raw_score).__name__}."
+                )
+            raw_anom = ml_res["is_anomaly"]
+            if not isinstance(raw_anom, bool):
+                raise TypeError(
+                    f"detector_fn 'is_anomaly' must be a bool, got {type(raw_anom).__name__}."
+                )
+            score = float(raw_score)
+            is_anom = raw_anom
         else:
             # Standalone rule-based scoring proxy when ML model is not loaded:
             # High power + high entropy deviation from 0.7 normal baseline

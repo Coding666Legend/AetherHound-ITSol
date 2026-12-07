@@ -402,7 +402,10 @@ class AcousticPipeline:
         else:
             if not isinstance(timestamp, datetime):
                 raise TypeError(f"timestamp must be a datetime object, got {type(timestamp).__name__}.")
-            ts = timestamp if timestamp.tzinfo is not None else timestamp.replace(tzinfo=timezone.utc)
+            if timestamp.tzinfo is None:
+                ts = timestamp.replace(tzinfo=timezone.utc)
+            else:
+                ts = timestamp.astimezone(timezone.utc)
 
         # 1. Input sanitization
         clean_raw = self._sanitize_audio(audio)

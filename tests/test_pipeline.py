@@ -1,5 +1,6 @@
 """Unit and integration tests for the acoustic DSP processing pipeline in AetherHound."""
 
+from datetime import datetime, timedelta, timezone
 import math
 from pathlib import Path
 import tempfile
@@ -269,6 +270,18 @@ class TestAcousticPipeline(unittest.TestCase):
         # Non-datetime timestamp
         with self.assertRaises(TypeError):
             pipeline.process(self.tone_440, timestamp="2026-11-26")
+
+    def test_process_normalizes_non_utc_timestamp_to_utc(self):
+        """Verify AcousticPipeline.process() converts non-UTC timestamps to UTC."""
+        pipeline = AcousticPipeline(sample_rate=self.sr)
+        ist = timezone(timedelta(hours=5, minutes=30))
+        res = pipeline.process(
+            self.tone_440,
+            timestamp=datetime(2026, 12, 7, 18, 30, 0, tzinfo=ist),
+        )
+        expected = datetime(2026, 12, 7, 13, 0, 0, tzinfo=timezone.utc)
+        self.assertEqual(res.timestamp, expected)
+        self.assertEqual(res.feature_frame.timestamp, expected)
 
 
 if __name__ == "__main__":
