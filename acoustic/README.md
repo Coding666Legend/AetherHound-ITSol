@@ -447,7 +447,22 @@ The acoustic DSP package exposes explicit, validated data contracts for cross-mo
 - **Processing → ML Detection (`FeatureFrame`, `AcousticMLAdapter.predict`, `DetectionEvent`):** Maps acoustic descriptors to Member 04's schema (`bandwidth`, `noise_level`, `peak_frequency`, `signal_power`, `spectral_entropy`), rejects non-`"acoustic"` frames, and emits UTC-normalized `DetectionEvent` payloads.
 - **Detection → CLI / Alerting (`AcousticAlertHandler`, `UIStatusPayload`):** Translates `DetectionEvent` objects into `NORMAL` / `ALERT` / `MUTED` states with rate-limited buzzer triggering for Member 01's terminal interface.
 
-### 17.1 Known Integration Dependencies
+### 17.1 End-to-End Acoustic Data Flow
+
+```text
+SimulatedAcousticSource / BufferedAcousticSource (or WAV via from_wav)
+  └── SignalFrame(modality="acoustic", timestamp=UTC, sample_rate, samples)
+        └── process_acoustic() / process_acoustic_stream() -> AcousticPipeline.process()
+              └── FeatureFrame(modality="acoustic", timestamp=UTC, features, feature_names)
+                    └── AcousticMLAdapter.predict() -> DetectionEvent(modality="acoustic", timestamp=UTC)
+                          └── AcousticAlertHandler.process_event() -> UIStatusPayload
+```
+
+### 17.2 Reproducibility
+
+All synthetic generation, streaming simulation, dataset preparation, and feature scaling support explicit random seeds (`seed=...`) and optional deterministic `start_timestamp` progression so repeated offline runs yield identical `SignalFrame` arrays, `FeatureFrame` descriptors, `DetectionEvent` scores, and scaled dataset matrices.
+
+### 17.3 Known Integration Dependencies
 
 - **Member 04 ML Inference (`ml.interface.detect_anomaly`):** Resides on `member/karthik` (not yet merged into `member/piyush`); `AcousticMLAdapter` accepts `detector_fn` for live delegation and provides deterministic threshold-based fallback scoring when running standalone.
 - **Member 01 System CLI & Event Routing:** Interface contracts (`SignalFrame`, `FeatureFrame`, `DetectionEvent`) follow `docs/module_interfaces.md` (`member/aditya`, not yet merged into `member/piyush`).

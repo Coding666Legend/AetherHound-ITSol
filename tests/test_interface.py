@@ -760,6 +760,53 @@ class TestSimulatedAcousticSource(unittest.TestCase):
         self.assertEqual(events[2].source_id, "sim_covert")
         self.assertEqual(events[2].timestamp.tzinfo, timezone.utc)
 
+    def test_end_to_end_pipeline_reproducibility(self) -> None:
+        """Two seeded end-to-end runs produce identical features, events, and alert states."""
+        from acoustic import AcousticDatasetGenerator, AcousticFeatureScaler, AlertConfig
+
+        start_ts = datetime(2026, 12, 8, 9, 0, 0, tzinfo=timezone.utc)
+
+        def run_chain():
+            sim = SimulatedAcousticSource(
+                sample_rate=self.sr,
+                frame_size=4096,
+                base_frequency=120.0,
+                source_id="repro_sim",
+                anomaly_frames=[1, 3],
+                anomaly_type="frequency_shift",
+                shift_hz=80.0,
+                seed=42,
+                max_frames=4,
+                start_timestamp=start_ts,
+            )
+            pipe = AcousticPipeline(sample_rate=self.sr)
+            adapter = AcousticMLAdapter(anomaly_threshold=0.05)
+            handler = AcousticAlertHandler(
+                config=AlertConfig(threshold=0.05, enable_buzzer=False)
+            )
+            results = []
+            for ff in process_acoustic_stream(sim, pipeline=pipe, strict_sample_rate=True):
+                evt = adapter.predict(ff)
+                ui = handler.process_event(evt)
+                results.append((ff.features.tolist(), evt.to_dict(), ui.state, ui.alert_count))
+            return results
+
+        self.assertEqual(run_chain(), run_chain())
+
+        gen = AcousticDatasetGenerator(sample_rate=self.sr)
+        ds1 = gen.generate_synthetic_dataset(
+            n_normal=6, n_anomalies=2, window_duration=0.2, seed=99
+        )
+        ds2 = gen.generate_synthetic_dataset(
+            n_normal=6, n_anomalies=2, window_duration=0.2, seed=99
+        )
+        np.testing.assert_array_equal(ds1.X, ds2.X)
+        np.testing.assert_array_equal(ds1.y, ds2.y)
+
+        s1 = AcousticFeatureScaler().fit_transform(ds1.get_normal_subset())
+        s2 = AcousticFeatureScaler().fit_transform(ds2.get_normal_subset())
+        np.testing.assert_array_equal(s1, s2)
+
 
 if __name__ == "__main__":
     unittest.main()
