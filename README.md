@@ -25,6 +25,7 @@ AetherHound/
 |-- acoustic/           # Acoustic DSP and audio processing package (Member 03)
 |   |-- __init__.py
 |   |-- README.md
+|-- rf/                 # RF signal simulation and processing scripts (Member 02)
 |-- data/               # Signal data storage
 |   |-- raw/            # Raw acoustic/RF hardware captures
 |   |-- synthetic/      # Synthetic signal samples for testing
