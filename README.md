@@ -34,3 +34,19 @@ AetherHound/
 |-- requirements.txt    # Project Python dependencies
 |-- README.md           # Project documentation
 ```
+
+### Getting Started (Offline Setup & Tests)
+
+1. Create and activate a local Python virtual environment and install dependencies:
+   ```bash
+   python3 -m venv .venv
+   source .venv/bin/activate
+   pip install -r requirements.txt
+   ```
+
+2. Run the offline acoustic DSP and integration test suite (no microphone hardware required):
+   ```bash
+   PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m unittest discover -s tests
+   ```
+
+3. For detailed acoustic module APIs (`SignalFrame`, `AcousticSource`, `AcousticPipeline`, `AcousticMLAdapter`, `AcousticAlertHandler`), see [`acoustic/README.md`](acoustic/README.md).
